@@ -3,7 +3,7 @@
 An autonomous mobile robot on ROS 2 Humble: a Hiwonder MentorPi A1 (car-style steering)
 with a Raspberry Pi 5, an LD19 2D lidar and an RGB-D depth camera.
 
-**Status: early.** This repository only holds work I can explain line by line. Pieces
+**Status: early.** This repository only holds work I can explain. Pieces
 are added one at a time as they are written, tested on the robot and understood.
 
 ## Goal
