@@ -1,0 +1,3 @@
+# Use Linux (LF) line endings everywhere, including the Windows working copy,
+# so scripts copied straight from the laptop to the robot still run.
+* text=auto eol=lf
