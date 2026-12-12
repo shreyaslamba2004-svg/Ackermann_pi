@@ -2,7 +2,7 @@
 
 Not started at boot. Start it by hand when the browser viewer is wanted, inside
 the MentorPi container (zsh), with my_bringup already running:
-    ros2 launch ~/shared/Ackermann_pi/launch/viewer.launch.py
+    ros2 launch ackermann_pi viewer.launch.py
 Stop it with Ctrl+C; the rest of the robot keeps running.
 
 rosbridge (port 9090) sends topics to the browser as text. web_video_server

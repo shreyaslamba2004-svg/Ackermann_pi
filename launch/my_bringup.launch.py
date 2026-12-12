@@ -11,17 +11,19 @@ their own launch file, launch/viewer.launch.py, to start only when needed.
 It reuses the vendor's own launch files by path and does not change them, so
 the vendor start-up still works as before.
 
-The robot's boot runs it from the clone of this repository in the folder the
-Pi and the container share (see robot/start_node.sh). To run it by hand inside
-the MentorPi container (zsh):
-    ros2 launch ~/shared/Ackermann_pi/launch/my_bringup.launch.py
+It is part of this repository's ROS 2 package, ackermann_pi, built in the
+clone in the folder the Pi and the container share; the robot's boot runs it
+from there (see robot/start_node.sh). To run it by hand inside the MentorPi
+container (zsh), after building the package (see CMakeLists.txt):
+    source ~/shared/Ackermann_pi/install/setup.zsh
+    ros2 launch ackermann_pi my_bringup.launch.py
 """
 
 import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import ExecuteProcess, IncludeLaunchDescription
+from launch.actions import IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 
@@ -29,10 +31,6 @@ from launch_ros.actions import Node
 # vendor reads launch files from src/ rather than from install/; this file
 # does the same so both start-ups use identical files.
 SRC = '/home/ubuntu/ros2_ws/src'
-
-# This repository, worked out from where this file is, so my own scripts are
-# found in whichever folder the repository was cloned to.
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def vendor_launch(package, src_folder, file_name, arguments=None):
@@ -69,9 +67,10 @@ def generate_launch_description():
     # Repairs the lidar scans for the mapper. The LD19 sends 446 to 450 readings
     # per turn and slam_toolbox rejects any scan whose count differs from the
     # first, so scan_fix re-bins /scan_raw into 450 fixed slots and publishes
-    # /scan. It is a plain script, not a package, so it is started by path.
-    scan_fix = ExecuteProcess(
-        cmd=['python3', os.path.join(REPO, 'scripts', 'scan_fix.py')],
+    # /scan. It is installed by this package (see CMakeLists.txt).
+    scan_fix = Node(
+        package='ackermann_pi',
+        executable='scan_fix.py',
         output='screen',
     )
 
