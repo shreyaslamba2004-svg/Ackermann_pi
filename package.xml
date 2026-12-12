@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<!--
+  The package's identity card. colcon reads it to find the package, to learn
+  which build system it uses (the <export> at the bottom) and to know what it
+  depends on. ROS tools such as "ros2 launch ackermann_pi ..." find the
+  package by the <name> below, which must match project() in CMakeLists.txt.
+-->
+<package format="3">
+  <name>ackermann_pi</name>
+  <version>0.1.0</version>
+  <description>My own start-up, sensor and driving programs for the Hiwonder MentorPi A1 (Ackermann steering).</description>
+  <maintainer email="255266554+shreyaslamba2004-svg@users.noreply.github.com">shreyaslamba2004-svg</maintainer>
+  <license>TODO</license>
+
+  <!-- Needed to build: the CMake helpers ROS 2 uses. -->
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <!-- Needed to run. Nothing here is compiled yet, so these are all exec_depend. -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>rosbridge_server</exec_depend>
+  <exec_depend>web_video_server</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
