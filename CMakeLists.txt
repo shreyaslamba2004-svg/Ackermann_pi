@@ -32,7 +32,9 @@ install(PROGRAMS
   scripts/teleop_keys.py
   scripts/scan_check.py
   scripts/depth_scan.py
+  scripts/save_map.sh
   scripts/run_log.py
+  scripts/robot_gui.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

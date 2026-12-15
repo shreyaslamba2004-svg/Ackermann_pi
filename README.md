@@ -31,6 +31,9 @@ hold Python and C++ nodes).
 | `scripts/depth_scan.py` | Turns the depth camera's picture into `/depth_scan`, a lidar-style scan of obstacles 3 to 25 cm high that the lidar's single slice misses. Started at boot |
 | `scripts/scan_check.py` | Rate, distance and noise of any scan in one direction, for checking against a tape measure |
 | `gui/robot_gui.html` | One browser GUI on the laptop: top-down view with map, lidar, depth, planned path and trail layers, robot pose, camera, battery, controller state, an E-STOP button and keyboard driving. Needs `viewer.launch.py` on the robot |
+| `scripts/robot_gui.py` | The same GUI as a desktop window, run inside the container (no browser or bridges); hold-to-drive with real key-up events, E-STOP on Esc |
+| `launch/slam.launch.py`, `config/slam.yaml` | slam_toolbox beside the running start-up: `mode:=mapping` builds a map, `mode:=localization map:=...` finds the robot in a saved one |
+| `scripts/save_map.sh` | Saves the current map to `~/maps` (picture for Nav2, pose graph for localisation); maps never go in this repository |
 | `scripts/run_log.py` | Records each drive run to CSV and prints a summary (distance, heading change, PID error), for comparing settings |
 | `scripts/scan_fix.py` | Re-bins each lidar scan into 450 fixed slots, because slam_toolbox rejects scans whose reading count changes (the LD19 sends 446 to 450) |
 | `robot/start_node.sh` | Boot script: starts my start-up from this package if it is built, otherwise the vendor's |
@@ -45,6 +48,7 @@ hold Python and C++ nodes).
 | Odometry measuring tools; the EKF's `/odom` checked against a 2 m taped run | 2026-12-15 |
 | Driving through `drive_controller`: e-stop, watchdog, collision stop, PID heading hold and yaw-rate control | 2026-12-15 |
 | Lidar and depth camera checked against a tape measure; browser GUI with lidar and depth layers | 2026-12-15 |
+| Mapping with slam_toolbox, map saving, desktop GUI with the map layer | 2026-12-15 |
 
 ### Build and run on the robot
 
@@ -83,6 +87,19 @@ Sensors, against a wall 1.00 m from the lidar's centre (10 s each, 2026-12-15):
 The depth scan first read 0.963 m: the vendor's robot model puts the camera 7.4 cm ahead
 of the lidar, but measured on the robot it is about 10 cm. With 10 cm it agrees with the
 lidar within 2 mm.
+
+Mapping, one lap of a room driven by hand from a taped start mark back to it (2026-12-15):
+
+| | Distance from the start | Heading error |
+|---|---|---|
+| Odometry alone (EKF) | 7.1 cm | 14.3° |
+| slam_toolbox | 2.2 cm | 8.0° (part of it is how the robot was parked) |
+
+7 scans dropped in the whole lap; load average 4.9 on 4 cores.
+
+Open problem: standing still, the robot's heading drifts about 9° a minute. The gyro
+reads −0.0026 rad/s when nothing turns, the IMU filter adds that up, and slam_toolbox does
+not correct while the robot is parked (it waits for 0.1 m or 0.5 rad of travel).
 
 Still to measure: loop-closure drift over a 50 m loop, obstacle detection
 latency, voice STOP reaction time, CPU and RAM on the Pi 5.
