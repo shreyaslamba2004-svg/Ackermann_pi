@@ -78,9 +78,11 @@ Sensors, against a wall 1.00 m from the lidar's centre (10 s each, 2026-12-15):
 | Sensor | Rate | Distance | Noise (std) |
 |---|---|---|---|
 | Lidar (`/scan`) | 10.0 Hz | 0.990 m | 0.6 mm |
-| Depth camera as a scan (`/depth_scan`) | 3.5 Hz, longest gap 0.8 s | 0.963 m | 0.3 mm |
+| Depth camera as a scan (`/depth_scan`) | 4.1 Hz (3.5 Hz, longest gap 0.8 s, with the browser bridges running) | 0.989 m | 0.3 mm |
 
-The depth camera reads 3.7 cm short; enough for spotting obstacles, not for measuring.
+The depth scan first read 0.963 m: the vendor's robot model puts the camera 7.4 cm ahead
+of the lidar, but measured on the robot it is about 10 cm. With 10 cm it agrees with the
+lidar within 2 mm.
 
 Still to measure: loop-closure drift over a 50 m loop, obstacle detection
 latency, voice STOP reaction time, CPU and RAM on the Pi 5.

@@ -35,8 +35,8 @@ Known limits
       is harmless here (the floor is filtered out anyway).
     - A 1 degree tilt error moves a point 1.7 cm in height at 1 m, so
       min_height cannot be made very small.
-    - The camera and lidar positions are constants measured by hand
-      (2026-12-06), not read from TF.
+    - The camera's height and tilt (2026-12-06) and its distance ahead of the
+      lidar (2026-12-15) are constants measured by hand, not read from TF.
 """
 import math
 
@@ -61,7 +61,10 @@ class DepthScan(Node):
         p = self.declare_parameter
         self.cam_height = p('cam_height', 0.121).value          # m, lens above floor
         self.cam_pitch = math.radians(p('cam_pitch_deg', -2.0).value)  # + = looking down
-        self.cam_ahead = p('cam_ahead', 0.074).value            # m, camera ahead of lidar
+        # m, camera ahead of the lidar's centre. Measured 2026-12-15 (lidar 1.00 m
+        # from a wall, camera about 0.90 m): about 0.10 m. The vendor's robot model
+        # says 0.074 m, which made /depth_scan read 3.7 cm short.
+        self.cam_ahead = p('cam_ahead', 0.10).value
         self.min_height = p('min_height', 0.03).value           # m
         self.max_height = p('max_height', 0.25).value           # m, robot's height
         self.min_range = p('min_range', 0.15).value             # m
