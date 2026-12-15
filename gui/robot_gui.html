@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<!--
+  Robot GUI: one page that grows a layer per piece of the project.
+
+  What it shows, all in one top-down view (front of the robot = its x axis):
+    - map      /map (nav_msgs/OccupancyGrid) from slam_toolbox       piece 6
+    - robot    pose from /tf: map -> odom (slam_toolbox) and
+               odom -> base_footprint (the vendor's EKF)             piece 6
+    - lidar    /scan (scan_fix), points placed with the robot pose   piece 4
+    - depth    /depth_scan (depth_scan.py), depth camera obstacles   piece 5
+    - path     /plan (nav_msgs/Path) from Nav2, when it runs         piece 8
+  plus the colour camera (web_video_server), battery, and drive_controller's
+  status line (/drive/status).
+
+  What it can do
+    - E-STOP: publishes /estop True (latched in drive_controller until
+      Release). The button works whatever else is happening.
+    - Keyboard driving (tick the box, then W/A/S/D/X, Space stops): sends
+      /cmd_vel_manual 10 times a second while a key is held, so letting go,
+      closing the tab or losing the connection stops the robot within half a
+      second (drive_controller's watchdog).
+
+  How it connects
+    Over the network to two servers on the robot, started with
+    `ros2 launch ackermann_pi viewer.launch.py`:
+      rosbridge on port 9090 (ROS topics as JSON over a WebSocket) and
+      web_video_server on port 8080 (camera pictures as an MJPEG stream).
+    Nothing runs on the laptop but this file: open it in a browser.
+
+  Frames: without a map the view is in the odom frame (where the robot thinks
+  it is from odometry alone); once /map arrives it is in the map frame.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot GUI</title>
+<style>
+  :root { --bg:#12151a; --panel:#1b2027; --line:#2c333d; --text:#e6e9ee; --dim:#8b95a3;
+          --ok:#3ecf8e; --warn:#f5b942; --bad:#ef5b5b; --accent:#5aa9ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui,"Segoe UI",sans-serif; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; }
+  input[type=text] { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 8px; width:150px; font:inherit; }
+  button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  #estop { background:#8b1d1d; border-color:#ef5b5b; color:#fff; font-weight:700; font-size:18px; padding:10px 22px; }
+  #estop.on { background:#ef5b5b; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--bad); margin-right:6px; }
+  .dot.ok { background:var(--ok); }
+  main { display:grid; gap:12px; padding:12px 16px; grid-template-columns: minmax(0,2fr) minmax(280px,1fr); }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; min-width:0; }
+  h2 { font-size:13px; margin:0 0 8px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; }
+  h2 span { text-transform:none; letter-spacing:0; font-weight:400; }
+  canvas { width:100%; aspect-ratio:1/1; display:block; background:#0d1014; border-radius:6px; cursor:grab; }
+  .layers label { margin-right:10px; color:var(--dim); white-space:nowrap; }
+  img { width:100%; aspect-ratio:4/3; object-fit:contain; background:#000; border-radius:6px; display:block; }
+  table { border-collapse:collapse; width:100%; }
+  td { padding:4px; border-top:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  td:first-child { color:var(--dim); width:42%; }
+  .note { color:var(--dim); font-size:12px; margin:8px 0 0; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Robot GUI</h1>
+  <label>Robot address <input type="text" id="ip" spellcheck="false" placeholder="IP address"></label>
+  <button id="go">Connect</button>
+  <span><i class="dot" id="dData"></i>Data</span>
+  <span><i class="dot" id="dScan"></i>Lidar</span>
+  <span><i class="dot" id="dDepth"></i>Depth</span>
+  <span><i class="dot" id="dMap"></i>Map</span>
+  <span id="batt">-- V</span>
+  <button id="estop">E-STOP</button>
+  <button id="release">Release</button>
+</header>
+<main>
+  <section>
+    <h2>Top-down view <span id="frameNote">odom frame (no map yet)</span></h2>
+    <div class="layers">
+      <label><input type="checkbox" data-layer="map" checked><i class="sw" style="background:#9aa4b1"></i>map</label>
+      <label><input type="checkbox" data-layer="lidar" checked><i class="sw" style="background:#ff5d5d"></i>lidar</label>
+      <label><input type="checkbox" data-layer="depth" checked><i class="sw" style="background:#4fd1ff"></i>depth</label>
+      <label><input type="checkbox" data-layer="path" checked><i class="sw" style="background:#3ecf8e"></i>path</label>
+      <label><input type="checkbox" data-layer="trail" checked><i class="sw" style="background:#f5b942"></i>trail</label>
+      <label><input type="checkbox" id="follow" checked>follow robot</label>
+      <button id="zin">+</button> <button id="zout">−</button>
+    </div>
+    <canvas id="view" width="900" height="900"></canvas>
+    <p class="note">Drag to pan, wheel or +/− to zoom. Grid lines every 1 m. The robot is the yellow arrow.</p>
+  </section>
+  <section>
+    <h2>Drive</h2>
+    <label><input type="checkbox" id="keys"> Keyboard driving (W A D forward, X Z C back, Space stop)</label>
+    <table style="margin-top:8px">
+      <tr><td>Controller state</td><td id="sState">--</td></tr>
+      <tr><td>Speed / turn rate sent</td><td id="sCmd">--</td></tr>
+      <tr><td>PID mode / correction</td><td id="sPid">--</td></tr>
+      <tr><td>Heading error</td><td id="sErr">--</td></tr>
+      <tr><td>Pose (x, y, heading)</td><td id="sPose">--</td></tr>
+      <tr><td>Nearest lidar: front / rear</td><td id="sNear">--</td></tr>
+      <tr><td>Nearest depth obstacle</td><td id="sDepth">--</td></tr>
+      <tr><td>Rates: lidar / depth</td><td id="sRates">--</td></tr>
+    </table>
+    <h2 style="margin-top:14px">Camera</h2>
+    <img id="rgb" alt="Colour camera">
+    <p class="note" id="camNote">Needs viewer.launch.py running on the robot.</p>
+  </section>
+</main>
+<script>
+// ---------------------------------------------------------------- settings
+const SPEED = 0.10, STEER_DEG = 30, WHEELBASE = 0.145;   // keyboard driving
+const RGB_TOPIC = '/ascamera/camera_publisher/rgb0/image';
+const ROBOT_LEN = 0.26, ROBOT_WID = 0.18;                 // drawn footprint, m
+
+const $ = id => document.getElementById(id);
+let ip = ''; try { ip = localStorage.getItem('robot_ip') || ''; } catch (e) {}
+$('ip').value = ip;
+
+// ---------------------------------------------------------------- state
+let ws = null;
+const st = {
+  odomToBase: null,      // {x, y, yaw}: from the EKF via /tf
+  mapToOdom: null,       // {x, y, yaw}: from slam_toolbox via /tf
+  lidarInBase: {x: 0, y: 0, yaw: 0},   // static TF base_footprint -> lidar_frame
+  scan: null, depth: null, map: null, mapImg: null, path: null, trail: [],
+  scanTimes: [], depthTimes: [], status: null, estop: false,
+};
+const layers = {map: true, lidar: true, depth: true, path: true, trail: true};
+let view = {cx: 0, cy: 0, scale: 120};   // world point at canvas centre, pixels per metre
+
+// ---------------------------------------------------------------- 2D pose maths
+// A 2D pose (x, y, yaw) is a rotation then a translation. compose(a, b) is "b
+// expressed in a's frame, moved into a's parent frame":
+//   x = a.x + cos(a.yaw) b.x - sin(a.yaw) b.y ,  y = a.y + sin(a.yaw) b.x + cos(a.yaw) b.y
+const compose = (a, b) => ({
+  x: a.x + Math.cos(a.yaw) * b.x - Math.sin(a.yaw) * b.y,
+  y: a.y + Math.sin(a.yaw) * b.x + Math.cos(a.yaw) * b.y,
+  yaw: a.yaw + b.yaw });
+const yawOf = q => Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
+const poseOfTf = t => ({x: t.translation.x, y: t.translation.y, yaw: yawOf(t.rotation)});
+// The robot's pose in the view frame (map if there is a map, otherwise odom).
+function robotPose() {
+  if (!st.odomToBase) return null;
+  return st.map && st.mapToOdom ? compose(st.mapToOdom, st.odomToBase) : st.odomToBase;
+}
+
+// ---------------------------------------------------------------- connection
+function connect() {
+  if (ws) { ws.onclose = null; ws.close(); }
+  ws = new WebSocket(`ws://${ip}:9090`);
+  ws.onopen = () => {
+    $('dData').classList.add('ok');
+    const sub = (topic, type, ms) => ws.send(JSON.stringify({op: 'subscribe', topic, type, throttle_rate: ms, queue_length: 1}));
+    sub('/tf', 'tf2_msgs/msg/TFMessage', 0);
+    sub('/tf_static', 'tf2_msgs/msg/TFMessage', 0);
+    sub('/scan', 'sensor_msgs/msg/LaserScan', 150);
+    sub('/depth_scan', 'sensor_msgs/msg/LaserScan', 150);
+    sub('/map', 'nav_msgs/msg/OccupancyGrid', 2000);
+    sub('/plan', 'nav_msgs/msg/Path', 500);
+    sub('/drive/status', 'std_msgs/msg/String', 100);
+    sub('/ros_robot_controller/battery', 'std_msgs/msg/UInt16', 2000);
+    ws.send(JSON.stringify({op: 'advertise', topic: '/estop', type: 'std_msgs/msg/Bool'}));
+    ws.send(JSON.stringify({op: 'advertise', topic: '/cmd_vel_manual', type: 'geometry_msgs/msg/Twist'}));
+  };
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.op !== 'publish') return;
+    const h = handlers[m.topic]; if (h) h(m.msg);
+  };
+  ws.onclose = () => { $('dData').classList.remove('ok'); setTimeout(connect, 3000); };
+  ws.onerror = () => ws.close();
+}
+function publish(topic, msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify({op: 'publish', topic, msg})); }
+
+const handlers = {
+  '/tf': m => m.transforms.forEach(onTf),
+  '/tf_static': m => m.transforms.forEach(onTf),
+  '/scan': m => { st.scan = m; st.scanTimes.push(Date.now()); },
+  '/depth_scan': m => { st.depth = m; st.depthTimes.push(Date.now()); },
+  '/map': onMap,
+  '/plan': m => { st.path = m.poses.map(p => [p.pose.position.x, p.pose.position.y]); },
+  '/drive/status': m => { st.status = JSON.parse(m.data); st.statusAt = Date.now(); },
+  '/ros_robot_controller/battery': m => {
+    const v = m.data / 1000; $('batt').textContent = v.toFixed(2) + ' V';
+    $('batt').style.color = v < 6.6 ? 'var(--bad)' : v < 7.0 ? 'var(--warn)' : 'var(--ok)'; },
+};
+function onTf(t) {
+  const p = t.header.frame_id.replace(/^\//, ''), c = t.child_frame_id.replace(/^\//, '');
+  if (p === 'odom' && c === 'base_footprint') {
+    st.odomToBase = poseOfTf(t.transform);
+    const r = robotPose(), last = st.trail[st.trail.length - 1];
+    if (r && (!last || Math.hypot(r.x - last[0], r.y - last[1]) > 0.03)) {
+      st.trail.push([r.x, r.y]); if (st.trail.length > 3000) st.trail.shift(); }
+  } else if (p === 'map' && c === 'odom') st.mapToOdom = poseOfTf(t.transform);
+  else if (p === 'base_footprint' && c === 'lidar_frame') st.lidarInBase = poseOfTf(t.transform);
+}
+// The occupancy grid becomes a picture once, then is drawn scaled each frame.
+// Cell values: -1 unknown, 0 free, 100 occupied.
+function onMap(m) {
+  const w = m.info.width, h = m.info.height, c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d'), img = ctx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const v = m.data[i], g = v < 0 ? 22 : v > 65 ? 225 : v < 20 ? 48 : 110;
+    // the grid's row 0 is the bottom (low y); the picture's row 0 is the top
+    const row = h - 1 - Math.floor(i / w), j = (row * w + (i % w)) * 4;
+    img.data[j] = img.data[j + 1] = img.data[j + 2] = g; img.data[j + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  st.map = m.info; st.mapImg = c; $('dMap').classList.add('ok');
+  $('frameNote').textContent = `map frame, ${w}×${h} cells of ${(m.info.resolution * 100).toFixed(0)} cm`;
+}
+
+// ---------------------------------------------------------------- drawing
+const cv = $('view'), g = cv.getContext('2d');
+// world (x forward/east, y left/north) to canvas pixels: y is flipped
+const toPx = (x, y) => [cv.width / 2 + (x - view.cx) * view.scale, cv.height / 2 - (y - view.cy) * view.scale];
+
+function scanPoints(scan, sensorPose) {
+  // sensor frame (angle, range) -> robot -> view frame
+  const pts = [];
+  for (let i = 0; i < scan.ranges.length; i++) {
+    const r = scan.ranges[i];
+    if (r === null || !isFinite(r) || r < scan.range_min || r > scan.range_max) continue;
+    const a = scan.angle_min + i * scan.angle_increment;
+    const p = compose(sensorPose, {x: r * Math.cos(a), y: r * Math.sin(a), yaw: 0});
+    pts.push([p.x, p.y]);
+  }
+  return pts;
+}
+function nearest(scan, centre, half) {
+  let best = Infinity;
+  if (!scan) return best;
+  scan.ranges.forEach((r, i) => {
+    if (r === null || !isFinite(r) || r < scan.range_min) return;
+    const a = scan.angle_min + i * scan.angle_increment, d = Math.atan2(Math.sin(a - centre), Math.cos(a - centre));
+    if (Math.abs(d) <= half) best = Math.min(best, r);
+  });
+  return best;
+}
+
+function draw() {
+  const robot = robotPose() || {x: 0, y: 0, yaw: 0};
+  if ($('follow').checked) { view.cx = robot.x; view.cy = robot.y; }
+  g.fillStyle = '#0d1014'; g.fillRect(0, 0, cv.width, cv.height);
+
+  if (layers.map && st.mapImg) {                         // map picture, origin = bottom-left corner
+    const o = st.map.origin, res = st.map.resolution;
+    const [px, py] = toPx(o.position.x, o.position.y + st.map.height * res);
+    g.save(); g.imageSmoothingEnabled = false;
+    g.drawImage(st.mapImg, px, py, st.map.width * res * view.scale, st.map.height * res * view.scale);
+    g.restore();
+  }
+  // 1 m grid
+  g.strokeStyle = 'rgba(255,255,255,0.06)'; g.lineWidth = 1;
+  const half = cv.width / 2 / view.scale;
+  for (let x = Math.floor(view.cx - half); x <= view.cx + half; x++) { const [p] = toPx(x, 0); g.beginPath(); g.moveTo(p, 0); g.lineTo(p, cv.height); g.stroke(); }
+  for (let y = Math.floor(view.cy - half); y <= view.cy + half; y++) { const [, p] = toPx(0, y); g.beginPath(); g.moveTo(0, p); g.lineTo(cv.width, p); g.stroke(); }
+
+  const line = (pts, colour, w) => { if (pts.length < 2) return; g.strokeStyle = colour; g.lineWidth = w; g.beginPath();
+    pts.forEach(([x, y], i) => { const [a, b] = toPx(x, y); i ? g.lineTo(a, b) : g.moveTo(a, b); }); g.stroke(); };
+  if (layers.trail) line(st.trail, 'rgba(245,185,66,0.6)', 2);
+  if (layers.path && st.path) line(st.path, '#3ecf8e', 3);
+
+  const dots = (pts, colour, size) => { g.fillStyle = colour; pts.forEach(([x, y]) => { const [a, b] = toPx(x, y); g.fillRect(a - size / 2, b - size / 2, size, size); }); };
+  const lidarPose = compose(robot, st.lidarInBase);
+  if (layers.lidar && st.scan) dots(scanPoints(st.scan, lidarPose), '#ff5d5d', 3);
+  if (layers.depth && st.depth) dots(scanPoints(st.depth, lidarPose), '#4fd1ff', 4);
+
+  // robot footprint and heading arrow
+  g.save(); const [rx, ry] = toPx(robot.x, robot.y); g.translate(rx, ry); g.rotate(-robot.yaw);
+  const s = view.scale; g.fillStyle = st.estop ? 'rgba(239,91,91,0.5)' : 'rgba(245,185,66,0.35)';
+  g.strokeStyle = '#f5b942'; g.lineWidth = 2;
+  g.fillRect(-ROBOT_LEN * s * 0.3, -ROBOT_WID * s / 2, ROBOT_LEN * s, ROBOT_WID * s);
+  g.beginPath(); g.moveTo(0, 0); g.lineTo(ROBOT_LEN * s, 0); g.stroke();
+  g.restore();
+  requestAnimationFrame(draw);
+}
+
+// ---------------------------------------------------------------- status panel, twice a second
+function rate(times) { const now = Date.now(); while (times.length && now - times[0] > 3000) times.shift(); return times.length / 3; }
+setInterval(() => {
+  const s = st.status, fresh = s && Date.now() - st.statusAt < 1000;
+  $('sState').textContent = fresh ? s.state : 'no status (is drive_controller running?)';
+  $('sCmd').textContent = fresh ? `${s.v.toFixed(2)} m/s, ${s.w.toFixed(2)} rad/s` : '--';
+  $('sPid').textContent = fresh ? `${s.mode} / ${s.correction !== undefined ? s.correction.toFixed(3) : '-'}` : '--';
+  $('sErr').textContent = fresh && s.heading_error_deg !== undefined ? s.heading_error_deg.toFixed(2) + ' deg' : '--';
+  st.estop = fresh && s.estop; $('estop').classList.toggle('on', st.estop);
+  const r = robotPose(); $('sPose').textContent = r ? `${r.x.toFixed(2)}, ${r.y.toFixed(2)} m, ${(r.yaw * 180 / Math.PI).toFixed(1)} deg` : '--';
+  const f = nearest(st.scan, 0, 0.44), b = nearest(st.scan, Math.PI, 0.44);
+  $('sNear').textContent = `${isFinite(f) ? f.toFixed(2) : '–'} / ${isFinite(b) ? b.toFixed(2) : '–'} m`;
+  const d = nearest(st.depth, 0, 0.7); $('sDepth').textContent = isFinite(d) ? d.toFixed(2) + ' m' : 'clear';
+  const lr = rate(st.scanTimes), dr = rate(st.depthTimes);
+  $('sRates').textContent = `${lr.toFixed(1)} / ${dr.toFixed(1)} per s (throttled for the browser)`;
+  $('dScan').classList.toggle('ok', lr > 0); $('dDepth').classList.toggle('ok', dr > 0);
+}, 500);
+
+// ---------------------------------------------------------------- e-stop and keyboard driving
+$('estop').onclick = () => publish('/estop', {data: true});
+$('release').onclick = () => publish('/estop', {data: false});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') publish('/estop', {data: true}); });
+
+const KEYS = {w: [1, 0], a: [1, 1], d: [1, -1], x: [-1, 0], z: [-1, 1], c: [-1, -1]};
+let held = null;
+document.addEventListener('keydown', e => {
+  if (!$('keys').checked || e.target.tagName === 'INPUT' && e.target.type === 'text') return;
+  const k = e.key.toLowerCase();
+  if (KEYS[k]) { held = KEYS[k]; e.preventDefault(); }
+  else if (k === ' ' || k === 's') { held = null; publish('/cmd_vel_manual', twist(0, 0)); e.preventDefault(); }
+});
+document.addEventListener('keyup', e => { if (KEYS[e.key.toLowerCase()]) { held = null; publish('/cmd_vel_manual', twist(0, 0)); } });
+window.addEventListener('blur', () => { held = null; });
+function twist(v, w) { return {linear: {x: v, y: 0, z: 0}, angular: {x: 0, y: 0, z: w}}; }
+setInterval(() => {   // 10 Hz while a key is held; nothing otherwise, so the watchdog stops the robot
+  if (!held || !$('keys').checked) return;
+  const v = held[0] * SPEED; publish('/cmd_vel_manual', twist(v, v * Math.tan(held[1] * STEER_DEG * Math.PI / 180) / WHEELBASE));
+}, 100);
+
+// ---------------------------------------------------------------- view controls
+let drag = null;
+cv.onmousedown = e => { drag = [e.clientX, e.clientY]; $('follow').checked = false; };
+window.onmouseup = () => { drag = null; };
+window.onmousemove = e => { if (!drag) return;
+  const k = cv.width / cv.getBoundingClientRect().width;
+  view.cx -= (e.clientX - drag[0]) * k / view.scale; view.cy += (e.clientY - drag[1]) * k / view.scale; drag = [e.clientX, e.clientY]; };
+cv.onwheel = e => { e.preventDefault(); view.scale *= e.deltaY < 0 ? 1.15 : 1 / 1.15; };
+$('zin').onclick = () => { view.scale *= 1.3; };
+$('zout').onclick = () => { view.scale /= 1.3; };
+document.querySelectorAll('[data-layer]').forEach(b => b.onchange = () => { layers[b.dataset.layer] = b.checked; });
+
+function startCam() { $('rgb').src = `http://${ip}:8080/stream?type=mjpeg&quality=50&topic=${RGB_TOPIC}&t=${Date.now()}`; }
+$('rgb').onload = () => { $('camNote').textContent = ''; };
+$('rgb').onerror = () => { $('camNote').textContent = 'No camera stream (viewer.launch.py running?)'; setTimeout(startCam, 4000); };
+$('go').onclick = () => { ip = $('ip').value.trim(); try { localStorage.setItem('robot_ip', ip); } catch (e) {} connect(); startCam(); };
+if (ip) { connect(); startCam(); }
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>

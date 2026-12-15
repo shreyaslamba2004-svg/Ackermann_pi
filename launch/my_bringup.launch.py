@@ -1,13 +1,14 @@
 """My own start-up for the MentorPi A1.
 
 Starts only what my programs need: the chassis driver, the two sensors,
-scan_fix and drive_controller (the gate every drive command passes through).
-It leaves out the vendor's gamepad nodes (joystick_control used a whole CPU
-core even with no button pressed), the phone-app nodes (line following, object
-tracking, hand gesture, lidar app), init_pose (seen not to finish on this
-robot; my programs centre the steering with their first moving command) and
-the two bridges for the laptop browser viewer, which now have their own launch
-file, launch/viewer.launch.py, to start only when needed.
+scan_fix, drive_controller (the gate every drive command passes through) and
+depth_scan (depth camera obstacles as a scan). It leaves out the vendor's
+gamepad nodes (joystick_control used a whole CPU core even with no button
+pressed), the phone-app nodes (line following, object tracking, hand gesture,
+lidar app), init_pose (seen not to finish on this robot; my programs centre
+the steering with their first moving command) and the two bridges for the
+laptop browser viewer, which now have their own launch file,
+launch/viewer.launch.py, to start only when needed.
 
 It reuses the vendor's own launch files by path and does not change them, so
 the vendor start-up still works as before.
@@ -87,6 +88,14 @@ def generate_launch_description():
         output='screen',
     )
 
+    # Depth camera obstacles flattened into a scan, /depth_scan (piece 5):
+    # things lower or higher than the lidar's slice that the robot would hit.
+    depth_scan = Node(
+        package='ackermann_pi',
+        executable='depth_scan.py',
+        output='screen',
+    )
+
     return LaunchDescription([
         ready_beep,
         controller,
@@ -94,4 +103,5 @@ def generate_launch_description():
         depth_camera,
         scan_fix,
         drive_controller,
+        depth_scan,
     ])

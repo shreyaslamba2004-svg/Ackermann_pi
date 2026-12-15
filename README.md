@@ -28,6 +28,9 @@ hold Python and C++ nodes).
 | `scripts/drive_controller.py`, `config/drive.yaml` | The one gate every drive command passes through: e-stop, command watchdog, lidar collision stop, speed limits, PID heading hold or yaw-rate control, steering trim. Started at boot |
 | `scripts/teleop_keys.py` | Hold-to-drive keyboard control and e-stop key, through `drive_controller` |
 | `scripts/odom_check.py` | Live distance and heading change from `/odom_raw`, `/odom` and the IMU, for calibrating against a tape measure |
+| `scripts/depth_scan.py` | Turns the depth camera's picture into `/depth_scan`, a lidar-style scan of obstacles 3 to 25 cm high that the lidar's single slice misses. Started at boot |
+| `scripts/scan_check.py` | Rate, distance and noise of any scan in one direction, for checking against a tape measure |
+| `gui/robot_gui.html` | One browser GUI on the laptop: top-down view with map, lidar, depth, planned path and trail layers, robot pose, camera, battery, controller state, an E-STOP button and keyboard driving. Needs `viewer.launch.py` on the robot |
 | `scripts/run_log.py` | Records each drive run to CSV and prints a summary (distance, heading change, PID error), for comparing settings |
 | `scripts/scan_fix.py` | Re-bins each lidar scan into 450 fixed slots, because slam_toolbox rejects scans whose reading count changes (the LD19 sends 446 to 450) |
 | `robot/start_node.sh` | Boot script: starts my start-up from this package if it is built, otherwise the vendor's |
@@ -41,6 +44,7 @@ hold Python and C++ nodes).
 | The repository as a ROS 2 package, built on the robot with `colcon build` | 2026-12-12 |
 | Odometry measuring tools; the EKF's `/odom` checked against a 2 m taped run | 2026-12-15 |
 | Driving through `drive_controller`: e-stop, watchdog, collision stop, PID heading hold and yaw-rate control | 2026-12-15 |
+| Lidar and depth camera checked against a tape measure; browser GUI with lidar and depth layers | 2026-12-15 |
 
 ### Build and run on the robot
 
@@ -68,6 +72,15 @@ was lined up at the start. The vendor's `/odom_raw` reported about −100 to −
 on every one of these straight runs, because it adds up the commanded turn rate, trim
 included; the EKF's `/odom` takes heading from the IMU and is unaffected. The EKF
 distance read 1.97 to 2.11 m for the 2 m runs.
+
+Sensors, against a wall 1.00 m from the lidar's centre (10 s each, 2026-12-15):
+
+| Sensor | Rate | Distance | Noise (std) |
+|---|---|---|---|
+| Lidar (`/scan`) | 10.0 Hz | 0.990 m | 0.6 mm |
+| Depth camera as a scan (`/depth_scan`) | 3.5 Hz, longest gap 0.8 s | 0.963 m | 0.3 mm |
+
+The depth camera reads 3.7 cm short; enough for spotting obstacles, not for measuring.
 
 Still to measure: loop-closure drift over a 50 m loop, obstacle detection
 latency, voice STOP reaction time, CPU and RAM on the Pi 5.

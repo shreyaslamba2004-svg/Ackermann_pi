@@ -30,6 +30,8 @@ install(PROGRAMS
   scripts/odom_check.py
   scripts/drive_controller.py
   scripts/teleop_keys.py
+  scripts/scan_check.py
+  scripts/depth_scan.py
   scripts/run_log.py
   DESTINATION lib/${PROJECT_NAME}
 )
