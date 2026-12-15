@@ -25,6 +25,10 @@ hold Python and C++ nodes).
 |---|---|
 | `launch/my_bringup.launch.py` | My start-up: chassis driver, lidar, depth camera, `scan_fix` and a ready beep, without the vendor's gamepad and phone-app nodes |
 | `launch/viewer.launch.py` | Bridges for a browser viewer, started by hand when needed |
+| `scripts/drive_controller.py`, `config/drive.yaml` | The one gate every drive command passes through: e-stop, command watchdog, lidar collision stop, speed limits, PID heading hold or yaw-rate control, steering trim. Started at boot |
+| `scripts/teleop_keys.py` | Hold-to-drive keyboard control and e-stop key, through `drive_controller` |
+| `scripts/odom_check.py` | Live distance and heading change from `/odom_raw`, `/odom` and the IMU, for calibrating against a tape measure |
+| `scripts/run_log.py` | Records each drive run to CSV and prints a summary (distance, heading change, PID error), for comparing settings |
 | `scripts/scan_fix.py` | Re-bins each lidar scan into 450 fixed slots, because slam_toolbox rejects scans whose reading count changes (the LD19 sends 446 to 450) |
 | `robot/start_node.sh` | Boot script: starts my start-up from this package if it is built, otherwise the vendor's |
 | `tools/copy_to_robot.ps1` | Copies files from the laptop into the robot's clone for quick tests |
@@ -35,6 +39,8 @@ hold Python and C++ nodes).
 |---|---|
 | My own start-up instead of the vendor's, booting from this repository | 2026-12-09 |
 | The repository as a ROS 2 package, built on the robot with `colcon build` | 2026-12-12 |
+| Odometry measuring tools; the EKF's `/odom` checked against a 2 m taped run | 2026-12-15 |
+| Driving through `drive_controller`: e-stop, watchdog, collision stop, PID heading hold and yaw-rate control | 2026-12-15 |
 
 ### Build and run on the robot
 
@@ -48,5 +54,20 @@ ros2 launch ackermann_pi my_bringup.launch.py
 
 ## Benchmarks
 
-Not measured yet. Planned: loop-closure drift over a 50 m loop, obstacle detection
+Straight 2 m runs at 0.10 m/s from a taped start mark (2026-12-15, one run per setting
+unless shown; offsets measured by hand, roughly ±2 cm):
+
+| Setting | Offset at 2 m | Heading change (IMU) |
+|---|---|---|
+| Steering trim only (−7°) | 18 and 11 cm left | +6.6° and +2.1° |
+| Trim + PID heading hold | 4 cm left | +0.9° (error at most 1.8°) |
+| Trim + PID yaw-rate control | 11 cm left | −0.5° |
+
+Both PID modes keep the heading within 1°; the remaining offset is mostly how the robot
+was lined up at the start. The vendor's `/odom_raw` reported about −100 to −120° of turn
+on every one of these straight runs, because it adds up the commanded turn rate, trim
+included; the EKF's `/odom` takes heading from the IMU and is unaffected. The EKF
+distance read 1.97 to 2.11 m for the 2 m runs.
+
+Still to measure: loop-closure drift over a 50 m loop, obstacle detection
 latency, voice STOP reaction time, CPU and RAM on the Pi 5.

@@ -1,0 +1,35 @@
+# Settings for drive_controller (scripts/drive_controller.py), loaded by
+# launch/my_bringup.launch.py. Each value is explained in the node's header.
+# Change a value here and restart the node (or the robot) to apply it; for a
+# quick test, set it live instead, for example:
+#   ros2 param set /drive_controller mode yaw_rate
+# (live changes to the PID gains need a restart: they are read once.)
+drive_controller:
+  ros__parameters:
+    rate: 20.0               # control steps per second
+    watchdog_timeout: 0.5    # s without a command -> stop
+    max_speed: 0.35          # m/s
+    max_yaw_rate: 1.5        # rad/s
+    wheelbase: 0.145         # m, from the vendor's ackermann.py
+    steer_trim_deg: -7.0     # steering offset that makes the robot run straight (found 2026-12-04)
+    mode: heading            # off | heading | yaw_rate
+    min_pid_speed: 0.04      # m/s; below this the PID pauses
+    imu_timeout: 0.3         # s; an older IMU reading switches the PID off
+    stop_distance: 0.20      # m from the lidar; 0.0 turns the collision guard off
+    guard_cone_deg: 25.0     # half-width of the front/rear cone the guard watches
+    scan_timeout: 0.5        # s without a scan -> stop (only while the guard is on)
+    gyro_filter_alpha: 0.3   # low-pass on gyro z; 1.0 = no filtering
+
+    # Heading hold (mode: heading). Error in rad, output in rad/s of turn rate.
+    heading_kp: 2.0
+    heading_ki: 0.8          # 0.8 chosen in simulation (bicycle model, 5 deg bias): 0.4 left 0.35 deg after 10 s
+    heading_kd: 0.15
+    heading_i_limit: 0.3
+    heading_out_limit: 0.8
+
+    # Yaw-rate control (mode: yaw_rate). Error in rad/s, output in rad/s.
+    rate_kp: 0.6
+    rate_ki: 1.5
+    rate_kd: 0.0
+    rate_i_limit: 0.5
+    rate_out_limit: 0.8

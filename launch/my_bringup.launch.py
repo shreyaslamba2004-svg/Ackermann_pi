@@ -1,12 +1,13 @@
 """My own start-up for the MentorPi A1.
 
-Starts only what my programs need: the chassis driver, the two sensors and
-scan_fix. It leaves out the vendor's gamepad nodes (joystick_control used a
-whole CPU core even with no button pressed), the phone-app nodes (line
-following, object tracking, hand gesture, lidar app), init_pose (seen not to
-finish on this robot; my programs centre the steering with their first moving
-command) and the two bridges for the laptop browser viewer, which now have
-their own launch file, launch/viewer.launch.py, to start only when needed.
+Starts only what my programs need: the chassis driver, the two sensors,
+scan_fix and drive_controller (the gate every drive command passes through).
+It leaves out the vendor's gamepad nodes (joystick_control used a whole CPU
+core even with no button pressed), the phone-app nodes (line following, object
+tracking, hand gesture, lidar app), init_pose (seen not to finish on this
+robot; my programs centre the steering with their first moving command) and
+the two bridges for the laptop browser viewer, which now have their own launch
+file, launch/viewer.launch.py, to start only when needed.
 
 It reuses the vendor's own launch files by path and does not change them, so
 the vendor start-up still works as before.
@@ -74,10 +75,23 @@ def generate_launch_description():
         output='screen',
     )
 
+    # The one gate for drive commands: e-stop, watchdog, lidar collision
+    # guard, PID heading hold and steering trim (piece 3). Keyboard, GUI and
+    # (later) Nav2 send to it; it alone sends /controller/cmd_vel.
+    drive_settings = os.path.join(get_package_share_directory('ackermann_pi'),
+                                  'config', 'drive.yaml')
+    drive_controller = Node(
+        package='ackermann_pi',
+        executable='drive_controller.py',
+        parameters=[drive_settings],
+        output='screen',
+    )
+
     return LaunchDescription([
         ready_beep,
         controller,
         lidar,
         depth_camera,
         scan_fix,
+        drive_controller,
     ])

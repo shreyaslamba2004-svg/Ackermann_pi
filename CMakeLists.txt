@@ -15,9 +15,10 @@ project(ackermann_pi)    # must match <name> in package.xml
 
 find_package(ament_cmake REQUIRED)
 
-# Launch files: installed to share/ackermann_pi/launch, which is where
-# "ros2 launch ackermann_pi <file>" looks for them.
-install(DIRECTORY launch
+# Launch files and settings: installed to share/ackermann_pi/launch and
+# share/ackermann_pi/config. "ros2 launch ackermann_pi <file>" looks in
+# launch/, and the launch files find their .yaml settings in config/.
+install(DIRECTORY launch config
   DESTINATION share/${PROJECT_NAME}
 )
 
@@ -26,6 +27,10 @@ install(DIRECTORY launch
 # Each must start with "#!/usr/bin/env python3" and be executable.
 install(PROGRAMS
   scripts/scan_fix.py
+  scripts/odom_check.py
+  scripts/drive_controller.py
+  scripts/teleop_keys.py
+  scripts/run_log.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
