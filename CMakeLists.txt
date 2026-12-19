@@ -35,6 +35,7 @@ install(PROGRAMS
   scripts/save_map.sh
   scripts/run_log.py
   scripts/robot_gui.py
+  scripts/gyro_bias.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

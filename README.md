@@ -23,7 +23,7 @@ hold Python and C++ nodes).
 
 | Path | What it is |
 |---|---|
-| `launch/my_bringup.launch.py` | My start-up: chassis driver, lidar, depth camera, `scan_fix` and a ready beep, without the vendor's gamepad and phone-app nodes |
+| `launch/my_bringup.launch.py` | My start-up: chassis driver (the vendor's nodes, with `gyro_bias` in the IMU chain), lidar, depth camera, `scan_fix`, `drive_controller`, `depth_scan` and a ready beep, without the vendor's gamepad and phone-app nodes |
 | `launch/viewer.launch.py` | Bridges for a browser viewer, started by hand when needed |
 | `scripts/drive_controller.py`, `config/drive.yaml` | The one gate every drive command passes through: e-stop, command watchdog, lidar collision stop, speed limits, PID heading hold or yaw-rate control, steering trim. Started at boot |
 | `scripts/teleop_keys.py` | Hold-to-drive keyboard control and e-stop key, through `drive_controller` |
@@ -34,6 +34,7 @@ hold Python and C++ nodes).
 | `scripts/robot_gui.py` | The same GUI as a desktop window, run inside the container (no browser or bridges); hold-to-drive with real key-up events, E-STOP on Esc |
 | `launch/slam.launch.py`, `config/slam.yaml` | slam_toolbox beside the running start-up: `mode:=mapping` builds a map, `mode:=localization map:=...` finds the robot in a saved one |
 | `scripts/save_map.sh` | Saves the current map to `~/maps` (picture for Nav2, pose graph for localisation); maps never go in this repository |
+| `scripts/gyro_bias.py` | Learns the gyro's bias whenever the robot is parked (zero command and no rotation seen) and removes it before the IMU filter; wired in by `my_bringup.launch.py` (`imu_bias_fix:=false` restores the vendor IMU chain) |
 | `scripts/run_log.py` | Records each drive run to CSV and prints a summary (distance, heading change, PID error), for comparing settings |
 | `scripts/scan_fix.py` | Re-bins each lidar scan into 450 fixed slots, because slam_toolbox rejects scans whose reading count changes (the LD19 sends 446 to 450) |
 | `robot/start_node.sh` | Boot script: starts my start-up from this package if it is built, otherwise the vendor's |
@@ -49,6 +50,7 @@ hold Python and C++ nodes).
 | Driving through `drive_controller`: e-stop, watchdog, collision stop, PID heading hold and yaw-rate control | 2026-12-15 |
 | Lidar and depth camera checked against a tape measure; browser GUI with lidar and depth layers | 2026-12-15 |
 | Mapping with slam_toolbox, map saving, desktop GUI with the map layer | 2026-12-15 |
+| Gyro bias removed while parked: heading drift from up to 9°/min to about 0.1°/min | 2026-12-19 |
 
 ### Build and run on the robot
 
@@ -97,9 +99,17 @@ Mapping, one lap of a room driven by hand from a taped start mark back to it (20
 
 7 scans dropped in the whole lap; load average 4.9 on 4 cores.
 
-Open problem: standing still, the robot's heading drifts about 9° a minute. The gyro
-reads −0.0026 rad/s when nothing turns, the IMU filter adds that up, and slam_toolbox does
-not correct while the robot is parked (it waits for 0.1 m or 0.5 rad of travel).
+Heading drift while parked (gyro bias), 60 s windows, 2026-12-15 and 2026-12-19:
+
+| IMU chain | Parked heading drift |
+|---|---|
+| Vendor, cold (5 min after boot) | −1.3°/min |
+| Vendor, warm (about 40 min after boot) | about −9°/min |
+| `gyro_bias` + the filter's own bias estimation | +0.3 and +0.9°/min |
+| `gyro_bias`, filter's estimation off | +0.10 and +0.09°/min; +0.01°/min after a driven loop |
+
+The gyro's bias grows as the board warms up, so `gyro_bias` re-learns it every time the
+robot is parked instead of calibrating once.
 
 Still to measure: loop-closure drift over a 50 m loop, obstacle detection
 latency, voice STOP reaction time, CPU and RAM on the Pi 5.

@@ -25,9 +25,12 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, TimerAction
+from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from nav2_common.launch import ReplaceString
 
 # The vendor workspace. The robot runs with need_compile=False, which means the
 # vendor reads launch files from src/ rather than from install/; this file
@@ -48,11 +51,67 @@ def vendor_launch(package, src_folder, file_name, arguments=None):
     )
 
 
+def vendor_folder(package, src_folder):
+    """Where a vendor package's files are, the same way the vendor finds them."""
+    if os.environ.get('need_compile', 'False') == 'True':
+        return get_package_share_directory(package)
+    return os.path.join(SRC, src_folder)
+
+
+def chassis_with_bias_fix():
+    """The vendor's controller.launch.py, rebuilt with gyro_bias in the IMU chain.
+
+    Same nodes and settings as the vendor's controller.launch.py and
+    imu_filter.launch.py (read 2026-12-15), with two changes: the gyro goes
+    through gyro_bias between imu_calib and the complementary filter, and the
+    filter's own bias estimation is off (gyro_bias does that job).
+        imu_raw -> imu_calib -> imu_corrected -> gyro_bias -> imu_unbiased
+                -> complementary filter -> /imu -> EKF
+    """
+    controller_dir = vendor_folder('controller', 'driver/controller')
+    calibration_dir = vendor_folder('calibration', 'calibration')
+
+    # motor board driver, robot model (TF) and the vendor odometry
+    odom_publisher = vendor_launch('controller', 'driver/controller', 'odom_publisher.launch.py',
+                                   {'imu_frame': 'imu_link', 'frame_prefix': '',
+                                    'base_frame': 'base_footprint', 'odom_frame': 'odom',
+                                    'namespace': '', 'use_namespace': 'false'})
+    imu_calib = Node(
+        package='imu_calib', executable='apply_calib', name='imu_calib', output='screen',
+        parameters=[{'calib_file': os.path.join(calibration_dir, 'config/imu_calib.yaml')}],
+        remappings=[('raw', '/ros_robot_controller/imu_raw'), ('corrected', 'imu_corrected')])
+    gyro_bias = Node(package='ackermann_pi', executable='gyro_bias.py', output='screen')
+    imu_filter = Node(
+        package='imu_complementary_filter', executable='complementary_filter_node',
+        name='imu_filter', output='screen',
+        # do_bias_estimation off: gyro_bias already removes the bias. With both
+        # on (2026-12-19) gyro_bias's output averaged 0.00000 rad/s parked but
+        # the filter's own stale estimate put +0.00027 rad/s back on /imu.
+        parameters=[{'use_mag': False, 'do_bias_estimation': False,
+                     'do_adaptive_gain': True, 'publish_debug_topics': True}],
+        remappings=[('/tf', 'tf'), ('/imu/data_raw', 'imu_unbiased'), ('imu/data', 'imu')])
+    ekf = Node(
+        package='robot_localization', executable='ekf_node', name='ekf_filter_node',
+        output='screen',
+        parameters=[ReplaceString(source_file=os.path.join(controller_dir, 'config/ekf.yaml'),
+                                  replacements={'namespace/': ''}),
+                    {'use_sim_time': False}],
+        remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static'), ('odometry/filtered', 'odom'),
+                    ('cmd_vel', 'controller/cmd_vel')])
+    # the vendor starts the IMU chain 5 s late (after the board driver is up)
+    return [odom_publisher, TimerAction(period=5.0, actions=[imu_calib, gyro_bias, imu_filter]), ekf]
+
+
 def generate_launch_description():
-    # Chassis: motor board driver, odometry and the EKF that fuses the IMU.
-    # Every program that drives the robot needs this.
-    controller = vendor_launch('controller', 'driver/controller',
-                               'controller.launch.py')
+    # Chassis: motor board driver, odometry, IMU chain and the EKF that fuses
+    # the IMU. Every program that drives the robot needs this.
+    # imu_bias_fix:=true (default) uses chassis_with_bias_fix(); false starts
+    # the vendor's controller.launch.py unchanged, for comparison.
+    bias_fix = LaunchConfiguration('imu_bias_fix')
+    controller = GroupAction(
+        [vendor_launch('controller', 'driver/controller', 'controller.launch.py')],
+        condition=UnlessCondition(bias_fix))
+    controller_fixed = GroupAction(chassis_with_bias_fix(), condition=IfCondition(bias_fix))
 
     # Sensors.
     lidar = vendor_launch('peripherals', 'peripherals', 'lidar.launch.py')
@@ -97,8 +156,11 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument('imu_bias_fix', default_value='true',
+                              description='true: gyro_bias in the IMU chain; false: vendor chain'),
         ready_beep,
         controller,
+        controller_fixed,
         lidar,
         depth_camera,
         scan_fix,
