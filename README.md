@@ -51,6 +51,7 @@ hold Python and C++ nodes).
 | Lidar and depth camera checked against a tape measure; browser GUI with lidar and depth layers | 2026-12-15 |
 | Mapping with slam_toolbox, map saving, desktop GUI with the map layer | 2026-12-15 |
 | Gyro bias removed while parked: heading drift from up to 9°/min to about 0.1°/min | 2026-12-19 |
+| Localisation in a saved map: back on the start marks within 4 cm and 1° | 2026-12-19 |
 
 ### Build and run on the robot
 
@@ -98,6 +99,18 @@ Mapping, one lap of a room driven by hand from a taped start mark back to it (20
 | slam_toolbox | 2.2 cm | 8.0° (part of it is how the robot was parked) |
 
 7 scans dropped in the whole lap; load average 4.9 on 4 cores.
+
+Localisation in a saved map (lap2), 2026-12-19, gyro bias fix on: started on the lap's
+tape marks, drove about a minute around the room, parked back on the marks.
+
+| | x | y | heading |
+|---|---|---|---|
+| Map pose at start | −0.017 m | −0.020 m | −0.7° |
+| Map pose back on the marks | +0.017 m | −0.025 m | −0.6° |
+| Odometry alone, back on the marks | +0.007 m | +0.093 m | – |
+
+Parked afterwards for 60 s: heading drift 0.00°/min and the map pose did not move.
+The 3–4 cm left between start and end includes placing the robot on the marks by hand.
 
 Heading drift while parked (gyro bias), 60 s windows, 2026-12-15 and 2026-12-19:
 
