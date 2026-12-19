@@ -31,7 +31,7 @@ hold Python and C++ nodes).
 | `scripts/depth_scan.py` | Turns the depth camera's picture into `/depth_scan`, a lidar-style scan of obstacles 3 to 25 cm high that the lidar's single slice misses. Started at boot |
 | `scripts/scan_check.py` | Rate, distance and noise of any scan in one direction, for checking against a tape measure |
 | `gui/robot_gui.html` | One browser GUI on the laptop: top-down view with map, lidar, depth, planned path and trail layers, robot pose, camera, battery, controller state, an E-STOP button and keyboard driving. Needs `viewer.launch.py` on the robot |
-| `scripts/robot_gui.py` | The same GUI as a desktop window, run inside the container (no browser or bridges); hold-to-drive with real key-up events, E-STOP on Esc |
+| `scripts/robot_gui.py` | The same GUI as a desktop window, run inside the container (no browser or bridges); hold-to-drive with real key-up events, E-STOP on Esc, "Start here (new map)" (odometry to zero at the current spot and a fresh map) and "Save map" |
 | `launch/slam.launch.py`, `config/slam.yaml` | slam_toolbox beside the running start-up: `mode:=mapping` builds a map, `mode:=localization map:=...` finds the robot in a saved one |
 | `scripts/save_map.sh` | Saves the current map to `~/maps` (picture for Nav2, pose graph for localisation); maps never go in this repository |
 | `scripts/gyro_bias.py` | Learns the gyro's bias whenever the robot is parked (zero command and no rotation seen) and removes it before the IMU filter; wired in by `my_bringup.launch.py` (`imu_bias_fix:=false` restores the vendor IMU chain) |

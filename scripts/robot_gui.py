@@ -19,10 +19,19 @@ What it can do
     window gets real key-release events, so this is hold-to-drive without
     relying on auto-repeat. Commands go to /cmd_vel_manual at 10 Hz, through
     drive_controller (watchdog, collision stop, PID).
+    Start here (new map): makes the robot's current spot the new (0, 0, 0):
+    stops any slam_toolbox, resets the EKF's odometry with /set_pose, clears
+    the view and starts launch/slam.launch.py (mapping) again. Tested
+    2026-12-19: a /set_pose to zero holds (the IMU heading does not pull it
+    back, robot_localization restarts its relative IMU reference).
+    Save map: asks for a name and runs save_map.sh (to ~/maps).
+    slam_toolbox started from here keeps running when the window closes, so
+    the map is not lost; Start here or a reboot stops it.
 
 Inputs   /map, /tf, /tf_static, /scan, /depth_scan, /plan, /drive/status,
          /ros_robot_controller/battery
-Outputs  /estop (std_msgs/Bool), /cmd_vel_manual (geometry_msgs/Twist)
+Outputs  /estop (std_msgs/Bool), /cmd_vel_manual (geometry_msgs/Twist),
+         /set_pose (geometry_msgs/PoseWithCovarianceStamped)
 
 Run (inside the container, on the robot's desktop via VNC):
     QT_X11_NO_MITSHM=1 ros2 run ackermann_pi robot_gui.py
@@ -32,13 +41,14 @@ blank.)
 """
 import json
 import math
+import subprocess
 import sys
 import threading
 import time
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Path
 from PyQt5 import QtCore, QtGui, QtWidgets
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -84,6 +94,17 @@ class RosSide:
                               lambda m: setattr(self, 'battery', m.data / 1000.0), 1)
         self.estop_pub = n.create_publisher(Bool, '/estop', 1)
         self.cmd_pub = n.create_publisher(Twist, '/cmd_vel_manual', 1)
+        self.set_pose_pub = n.create_publisher(PoseWithCovarianceStamped, '/set_pose', 10)
+
+    def reset_odometry(self):
+        """Tell the EKF the robot is at (0, 0) facing 0 in the odom frame, now."""
+        m = PoseWithCovarianceStamped()
+        m.header.frame_id = 'odom'
+        m.header.stamp = self.node.get_clock().now().to_msg()
+        m.pose.pose.orientation.w = 1.0          # yaw 0
+        for i in range(6):                       # very sure of it: tiny variances
+            m.pose.covariance[i * 7] = 1e-6
+        self.set_pose_pub.publish(m)
         threading.Thread(target=self.spin, daemon=True).start()
 
     def spin(self):
@@ -252,13 +273,18 @@ class Window(QtWidgets.QWidget):
         release.clicked.connect(lambda: ros.estop_pub.publish(Bool(data=False)))
         follow = QtWidgets.QPushButton('Follow robot')
         follow.clicked.connect(lambda: setattr(self.view, 'follow', True))
-        for b in (estop, release, follow):
+        start_here = QtWidgets.QPushButton('Start here (new map)')
+        start_here.clicked.connect(self.start_here)
+        save = QtWidgets.QPushButton('Save map…')
+        save.clicked.connect(self.save_map)
+        self.job_text = ''               # result line of the last start/save
+        for b in (estop, release, follow, start_here, save):
             b.setFocusPolicy(QtCore.Qt.NoFocus)   # keep keys going to the window
         self.info = QtWidgets.QLabel()
         self.info.setTextFormat(QtCore.Qt.RichText)
         self.info.setAlignment(QtCore.Qt.AlignTop)
         side = QtWidgets.QVBoxLayout()
-        for w in (estop, release, follow, self.info):
+        for w in (estop, release, follow, start_here, save, self.info):
             side.addWidget(w)
         side.addWidget(QtWidgets.QLabel('Drive: HOLD W A D (forward)\nor X Z C (back); let go = stop.\n'
                                         'Drag to pan, wheel to zoom.'))
@@ -289,6 +315,50 @@ class Window(QtWidgets.QWidget):
     def stop_driving(self):
         self.held = None
         self.ros.cmd_pub.publish(Twist())
+
+    def start_here(self):
+        """Make the current spot (0, 0, 0) and start a new map from it."""
+        self.stop_driving()
+        ok = QtWidgets.QMessageBox.question(
+            self, 'Start here',
+            'Make the robot\'s current spot the new start (0, 0, 0°) and begin a NEW map?\n'
+            'Any map not saved yet will be lost. Keep the robot still.')
+        if ok != QtWidgets.QMessageBox.Yes:
+            return
+        # 1. stop the old mapper (and its launch), if any
+        subprocess.run(['pkill', '-f', 'slam.launch.py'])
+        subprocess.run(['pkill', '-f', 'slam_toolbox'])
+        time.sleep(1.0)
+        # 2. odometry back to zero here
+        self.ros.reset_odometry()
+        # 3. forget what the view showed
+        self.ros.map = None
+        self.ros.path = None
+        self.view.trail = []
+        self.view.map_image = self.view.map_stamp = None
+        self.view.follow = True
+        # 4. new mapper, in its own session so it outlives this window
+        time.sleep(1.0)
+        subprocess.Popen(['ros2', 'launch', 'ackermann_pi', 'slam.launch.py'],
+                         stdout=open('/tmp/slam.log', 'w'), stderr=subprocess.STDOUT,
+                         start_new_session=True)
+        self.job_text = 'New start set; mapping (log in /tmp/slam.log)'
+
+    def save_map(self):
+        """Ask for a name and save the map with save_map.sh, without freezing the window."""
+        self.stop_driving()
+        name, ok = QtWidgets.QInputDialog.getText(self, 'Save map', 'Map name (letters, digits, _):')
+        name = ''.join(c for c in name if c.isalnum() or c == '_')
+        if not ok or not name:
+            return
+        self.job_text = f'Saving {name}…'
+
+        def work():
+            r = subprocess.run(['ros2', 'run', 'ackermann_pi', 'save_map.sh', name],
+                               capture_output=True, text=True)
+            self.job_text = (f'Saved ~/maps/{name}' if r.returncode == 0 and f'{name}.posegraph' in r.stdout
+                             else f'Saving {name} FAILED (is mapping running?)')
+        threading.Thread(target=work, daemon=True).start()
 
     def send_drive(self):
         """10 Hz while a key is held; nothing otherwise (the watchdog stops it)."""
@@ -324,6 +394,7 @@ class Window(QtWidgets.QWidget):
             ('Lidar front / rear', f'{nearest(0.0)} / {nearest(math.pi)}'),
             ('Battery', f'{ros.battery:.2f} V' if ros.battery else '–'),
             ('Map', f'{ros.map.info.width}×{ros.map.info.height} cells' if ros.map else 'none yet'),
+            ('Last action', self.job_text or '–'),
         ]
         self.info.setText('<table cellspacing=4>' + ''.join(
             f'<tr><td style="color:#8b95a3">{k}</td><td>{v}</td></tr>' for k, v in rows) + '</table>')
