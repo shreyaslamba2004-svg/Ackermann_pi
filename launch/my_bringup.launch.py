@@ -58,7 +58,7 @@ def vendor_folder(package, src_folder):
     return os.path.join(SRC, src_folder)
 
 
-def chassis_with_bias_fix():
+def chassis_with_bias_fix(lidar_odom):
     """The vendor's controller.launch.py, rebuilt with gyro_bias in the IMU chain.
 
     Same nodes and settings as the vendor's controller.launch.py and
@@ -67,6 +67,13 @@ def chassis_with_bias_fix():
     filter's own bias estimation is off (gyro_bias does that job).
         imu_raw -> imu_calib -> imu_corrected -> gyro_bias -> imu_unbiased
                 -> complementary filter -> /imu -> EKF
+
+    lidar_odom true (piece 7) adds lidar odometry: rf2o turns consecutive
+    scans into a speed, odom_prep gives it and the commanded speed honest
+    uncertainties, and the EKF fuses both speeds (plus the IMU's heading and
+    turn rate). False keeps the vendor's EKF inputs.
+        /scan -> rf2o -> /odom_rf2o -> odom_prep -> /odom_lidar -> EKF
+        /odom_raw (commanded)       -> odom_prep -> /odom_cmd   -> EKF
     """
     controller_dir = vendor_folder('controller', 'driver/controller')
     calibration_dir = vendor_folder('calibration', 'calibration')
@@ -90,16 +97,39 @@ def chassis_with_bias_fix():
         parameters=[{'use_mag': False, 'do_bias_estimation': False,
                      'do_adaptive_gain': True, 'publish_debug_topics': True}],
         remappings=[('/tf', 'tf'), ('/imu/data_raw', 'imu_unbiased'), ('imu/data', 'imu')])
-    ekf = Node(
-        package='robot_localization', executable='ekf_node', name='ekf_filter_node',
-        output='screen',
-        parameters=[ReplaceString(source_file=os.path.join(controller_dir, 'config/ekf.yaml'),
-                                  replacements={'namespace/': ''}),
-                    {'use_sim_time': False}],
-        remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static'), ('odometry/filtered', 'odom'),
-                    ('cmd_vel', 'controller/cmd_vel')])
+    def ekf(extra, condition):
+        return Node(
+            package='robot_localization', executable='ekf_node', name='ekf_filter_node',
+            output='screen',
+            parameters=[ReplaceString(source_file=os.path.join(controller_dir, 'config/ekf.yaml'),
+                                      replacements={'namespace/': ''}),
+                        {'use_sim_time': False}, extra],
+            remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static'), ('odometry/filtered', 'odom'),
+                        ('cmd_vel', 'controller/cmd_vel')],
+            condition=condition)
+    # The vendor's ekf.yaml already lists odom1: odom_rf2o with x, y and yaw
+    # positions, but nothing published it. Here the lidar gives speed only
+    # (vx, vy): its heading would fight the IMU's, which is now the better one.
+    ekf_lidar = ekf({'odom0': 'odom_cmd', 'odom1': 'odom_lidar',
+                     'odom1_config': [False, False, False, False, False, False,
+                                      True, True, False, False, False, False,
+                                      False, False, False],
+                     'odom1_relative': False, 'odom1_differential': False},
+                    IfCondition(lidar_odom))
+    ekf_vendor = ekf({}, UnlessCondition(lidar_odom))
+    rf2o = Node(
+        package='rf2o_laser_odometry', executable='rf2o_laser_odometry_node',
+        name='rf2o_laser_odometry', output='log',     # it logs every scan
+        parameters=[{'laser_scan_topic': '/scan', 'odom_topic': '/odom_rf2o',
+                     'publish_tf': False,              # the EKF owns odom -> base_footprint
+                     'base_frame_id': 'base_footprint', 'odom_frame_id': 'odom',
+                     'init_pose_from_topic': '', 'freq': 10.0}],   # lidar is 10 Hz
+        condition=IfCondition(lidar_odom))
+    odom_prep = Node(package='ackermann_pi', executable='odom_prep.py', output='screen',
+                     condition=IfCondition(lidar_odom))
     # the vendor starts the IMU chain 5 s late (after the board driver is up)
-    return [odom_publisher, TimerAction(period=5.0, actions=[imu_calib, gyro_bias, imu_filter]), ekf]
+    return [odom_publisher, TimerAction(period=5.0, actions=[imu_calib, gyro_bias, imu_filter]),
+            ekf_lidar, ekf_vendor, rf2o, odom_prep]
 
 
 def generate_launch_description():
@@ -111,7 +141,8 @@ def generate_launch_description():
     controller = GroupAction(
         [vendor_launch('controller', 'driver/controller', 'controller.launch.py')],
         condition=UnlessCondition(bias_fix))
-    controller_fixed = GroupAction(chassis_with_bias_fix(), condition=IfCondition(bias_fix))
+    controller_fixed = GroupAction(chassis_with_bias_fix(LaunchConfiguration('lidar_odom')),
+                                   condition=IfCondition(bias_fix))
 
     # Sensors.
     lidar = vendor_launch('peripherals', 'peripherals', 'lidar.launch.py')
@@ -158,6 +189,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('imu_bias_fix', default_value='true',
                               description='true: gyro_bias in the IMU chain; false: vendor chain'),
+        DeclareLaunchArgument('lidar_odom', default_value='true',
+                              description='true: EKF also fuses rf2o lidar speed (needs imu_bias_fix)'),
         ready_beep,
         controller,
         controller_fixed,

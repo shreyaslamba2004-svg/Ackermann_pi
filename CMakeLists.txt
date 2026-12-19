@@ -36,6 +36,7 @@ install(PROGRAMS
   scripts/run_log.py
   scripts/robot_gui.py
   scripts/gyro_bias.py
+  scripts/odom_prep.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

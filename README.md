@@ -34,6 +34,7 @@ hold Python and C++ nodes).
 | `scripts/robot_gui.py` | The same GUI as a desktop window, run inside the container (no browser or bridges); hold-to-drive with real key-up events, E-STOP on Esc, "Start here (new map)" (odometry to zero at the current spot and a fresh map) and "Save map" |
 | `launch/slam.launch.py`, `config/slam.yaml` | slam_toolbox beside the running start-up: `mode:=mapping` builds a map, `mode:=localization map:=...` finds the robot in a saved one |
 | `scripts/save_map.sh` | Saves the current map to `~/maps` (picture for Nav2, pose graph for localisation); maps never go in this repository |
+| `scripts/odom_prep.py` | Gives the EKF's two speed sources honest uncertainties: the commanded speed (`/odom_raw` → `/odom_cmd`) and the lidar speed from rf2o (`/odom_rf2o` → `/odom_lidar`, worked out from rf2o's poses and corrected for its backwards view of the 0–360° scan); `my_bringup.launch.py` starts it with rf2o (`lidar_odom:=false` restores the vendor's EKF inputs) |
 | `scripts/gyro_bias.py` | Learns the gyro's bias whenever the robot is parked (zero command and no rotation seen) and removes it before the IMU filter; wired in by `my_bringup.launch.py` (`imu_bias_fix:=false` restores the vendor IMU chain) |
 | `scripts/run_log.py` | Records each drive run to CSV and prints a summary (distance, heading change, PID error), for comparing settings |
 | `scripts/scan_fix.py` | Re-bins each lidar scan into 450 fixed slots, because slam_toolbox rejects scans whose reading count changes (the LD19 sends 446 to 450) |
@@ -52,6 +53,7 @@ hold Python and C++ nodes).
 | Mapping with slam_toolbox, map saving, desktop GUI with the map layer | 2026-12-15 |
 | Gyro bias removed while parked: heading drift from up to 9°/min to about 0.1°/min | 2026-12-19 |
 | Localisation in a saved map: back on the start marks within 4 cm and 1° | 2026-12-19 |
+| Lidar odometry (rf2o) fused into the EKF: 2 m runs within 1%, and no false motion with the wheels in the air | 2026-12-19 |
 
 ### Build and run on the robot
 
@@ -99,6 +101,22 @@ Mapping, one lap of a room driven by hand from a taped start mark back to it (20
 | slam_toolbox | 2.2 cm | 8.0° (part of it is how the robot was parked) |
 
 7 scans dropped in the whole lap; load average 4.9 on 4 cores.
+
+Lidar odometry (piece 7), 2026-12-19, straight runs at 0.10 m/s on the floor, distance
+by tape; and one run with the wheels in the air (robot on its stand, about 6 s of driving):
+
+| | Wheels in the air | Floor, tape 1.96 m |
+|---|---|---|
+| Command alone (`/odom_raw`) | 0.622 m | 1.892 m (−3.5%) |
+| Lidar alone (rf2o) | 0.002 m | 1.942 m (−0.9%) |
+| EKF, both fused (`/odom`) | 0.024 m | 1.945 m (−0.8%) |
+
+Before the fixes in `odom_prep.py` the EKF gave 0.275 m in the air (command weighted too
+much: it arrives at 50 Hz, the lidar at 10 Hz) and about 1.79 m on the floor (rf2o's speed
+had the wrong sign). Earlier floor runs with the command alone were 12% short; the commanded
+speed is not the real speed, which is why the lidar is now the main source. Not yet tested:
+long featureless corridors, where consecutive scans look alike and rf2o cannot see
+movement along the corridor.
 
 Localisation in a saved map (lap2), 2026-12-19, gyro bias fix on: started on the lap's
 tape marks, drove about a minute around the room, parked back on the marks.
