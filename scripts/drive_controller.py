@@ -33,6 +33,16 @@ What it does, every 1/rate seconds
        trim adds a fixed steering angle (steer_trim_deg) to whatever is asked.
     6. Publish /controller/cmd_vel (geometry_msgs/Twist) and a status line on
        /drive/status (std_msgs/String, JSON) for the GUI.
+    7. Steering servo (steer_servo_id > 0): the vendor driver always steers
+       PWM servo 3, but on this robot the servo sits on header S3, which the
+       board calls servo 1 (found 2026-12-20; until then the front wheels never
+       turned and every turn came from the rear wheels' speed difference). So
+       this node sends the servo the same angle the vendor would compute,
+       delta = atan(L w / v) clipped to +-40 deg, on servo steer_servo_id.
+       While stopped the servo is left where it is, as the vendor does.
+       The wheels turn less than the pulse asks (linkage and tyre slip), so
+       the angle is divided by steer_gain (measured actual / asked) before it
+       becomes a pulse; the robot then turns at the rate it was asked for.
 
 Units and signs
     linear.x is speed in m/s (negative = reverse). angular.z is the YAW RATE
@@ -43,7 +53,8 @@ Units and signs
 
 Inputs   /cmd_vel_manual, /cmd_vel_nav (Twist), /estop (std_msgs/Bool),
          /imu (sensor_msgs/Imu), /scan (sensor_msgs/LaserScan, 0 rad = front)
-Outputs  /controller/cmd_vel (Twist), /drive/status (String, JSON)
+Outputs  /controller/cmd_vel (Twist), /drive/status (String, JSON),
+         /ros_robot_controller/pwm_servo/set_state (steering, step 7)
 
 Known limits
     - No wheel encoders, so speed itself cannot be closed-loop controlled.
@@ -62,6 +73,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, LaserScan
 from std_msgs.msg import Bool, String
+from ros_robot_controller_msgs.msg import PWMServoState, SetPWMServoState
 
 
 def clamp(value, limit):
@@ -125,7 +137,11 @@ class DriveController(Node):
         self.max_speed = p('max_speed', 0.35).value             # m/s
         self.max_yaw_rate = p('max_yaw_rate', 1.5).value        # rad/s
         self.wheelbase = p('wheelbase', 0.145).value            # m, vendor value
-        self.steer_trim = math.radians(p('steer_trim_deg', -7.0).value)
+        self.steer_trim = math.radians(p('steer_trim_deg', 0.0).value)
+        self.steer_servo_id = p('steer_servo_id', 1).value      # 0 = leave it to the vendor
+        self.steer_centre = p('steer_servo_centre', 1500).value  # pulse, wheels straight
+        self.steer_limit = math.radians(p('steer_limit_deg', 40.0).value)
+        self.steer_gain = p('steer_gain', 1.0).value             # actual / asked angle
         self.mode = p('mode', 'heading').value                  # off | heading | yaw_rate
         self.min_pid_speed = p('min_pid_speed', 0.04).value     # m/s
         self.imu_timeout = p('imu_timeout', 0.3).value          # s
@@ -152,6 +168,8 @@ class DriveController(Node):
         self.was_stopped = True
         self.stop_count = 0          # zero commands sent since stopping
         self.last_stop_send = 0.0
+        self.last_pulse = None       # last steering pulse sent
+        self.last_pulse_time = 0.0
 
         # Let a few settings change while running, for side-by-side tests:
         #   ros2 param set /drive_controller mode off|heading|yaw_rate
@@ -165,10 +183,13 @@ class DriveController(Node):
         self.create_subscription(LaserScan, 'scan', self.on_scan, qos_profile_sensor_data)
         self.cmd_pub = self.create_publisher(Twist, 'controller/cmd_vel', 10)
         self.status_pub = self.create_publisher(String, 'drive/status', 10)
+        self.servo_pub = self.create_publisher(
+            SetPWMServoState, 'ros_robot_controller/pwm_servo/set_state', 10)
         self.create_timer(1.0 / self.rate, self.tick)
         self.get_logger().info(f'drive_controller up: mode={self.mode}, '
                                f'trim={math.degrees(self.steer_trim):.1f} deg, '
-                               f'guard={self.stop_distance} m')
+                               f'guard={self.stop_distance} m, '
+                               f'steering servo={self.steer_servo_id}')
 
     def on_params(self, params):
         """Apply live changes to mode and steer_trim_deg; others need a restart."""
@@ -183,6 +204,12 @@ class DriveController(Node):
                 self.rate_pid.reset()
             elif prm.name == 'steer_trim_deg':
                 self.steer_trim = math.radians(prm.value)
+            elif prm.name == 'steer_servo_centre':
+                self.steer_centre = int(prm.value)
+                self.last_pulse = None
+            elif prm.name == 'steer_gain':
+                self.steer_gain = float(prm.value)
+                self.last_pulse = None
             self.get_logger().info(f'{prm.name} set to {prm.value}')
         return SetParametersResult(successful=True)
 
@@ -244,11 +271,32 @@ class DriveController(Node):
             cmd.linear.x = float(v)
             cmd.angular.z = float(w)
             self.cmd_pub.publish(cmd)
+            self.steer(v, w)
         status = {'state': state, 'v': round(v, 3), 'w': round(w, 3), 'mode': self.mode,
                   'estop': self.estop}
         if extra:
             status.update(extra)
         self.status_pub.publish(String(data=json.dumps(status)))
+
+    def steer(self, v, w):
+        """Step 7: send the steering servo the vendor's angle for (v, w)."""
+        if self.steer_servo_id <= 0 or abs(v) < 1e-8:
+            return                                  # stopped: leave the wheels
+        delta = math.atan(self.wheelbase * w / v) / self.steer_gain if w != 0.0 else 0.0
+        delta = clamp(delta, self.steer_limit)
+        pulse = int(round(self.steer_centre + 2000.0 * math.degrees(delta) / 180.0))
+        now = time.monotonic()
+        # send on a change, and twice a second anyway, to spare the serial line
+        if pulse == self.last_pulse and now - self.last_pulse_time < 0.5:
+            return
+        self.last_pulse, self.last_pulse_time = pulse, now
+        servo = PWMServoState()
+        servo.id = [int(self.steer_servo_id)]
+        servo.position = [pulse]
+        msg = SetPWMServoState()
+        msg.state = [servo]
+        msg.duration = 0.02
+        self.servo_pub.publish(msg)
 
     def stop(self, state):
         """Zero speed, centred steering, and forget the PID state."""

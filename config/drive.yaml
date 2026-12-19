@@ -11,7 +11,13 @@ drive_controller:
     max_speed: 0.35          # m/s
     max_yaw_rate: 1.5        # rad/s
     wheelbase: 0.145         # m, from the vendor's ackermann.py
-    steer_trim_deg: -7.0     # steering offset that makes the robot run straight (found 2026-12-04)
+    steer_trim_deg: 0.0      # steering offset that makes the robot run straight (to re-tune:
+                             # the old -7.0 was found while the servo was not connected)
+    steer_servo_id: 1        # PWM servo the steering is on (header S3 = 1); 0 = vendor only
+    steer_servo_centre: 1520 # pulse for wheels straight (2026-12-20: at 1500 left turns were
+                             # weaker than right ones, i.e. the wheels sat ~2 deg right)
+    steer_gain: 0.73         # actual / asked steering angle (2026-12-20 steer test at 20 deg)
+    steer_limit_deg: 40.0    # same clip as the vendor
     mode: heading            # off | heading | yaw_rate
     min_pid_speed: 0.04      # m/s; below this the PID pauses
     imu_timeout: 0.3         # s; an older IMU reading switches the PID off

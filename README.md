@@ -25,7 +25,7 @@ hold Python and C++ nodes).
 |---|---|
 | `launch/my_bringup.launch.py` | My start-up: chassis driver (the vendor's nodes, with `gyro_bias` in the IMU chain), lidar, depth camera, `scan_fix`, `drive_controller`, `depth_scan` and a ready beep, without the vendor's gamepad and phone-app nodes |
 | `launch/viewer.launch.py` | Bridges for a browser viewer, started by hand when needed |
-| `scripts/drive_controller.py`, `config/drive.yaml` | The one gate every drive command passes through: e-stop, command watchdog, lidar collision stop, speed limits, PID heading hold or yaw-rate control, steering trim. Started at boot |
+| `scripts/drive_controller.py`, `config/drive.yaml` | The one gate every drive command passes through: e-stop, command watchdog, lidar collision stop, speed limits, PID heading hold or yaw-rate control, steering trim, and the steering servo itself (see Steering below). Started at boot |
 | `scripts/teleop_keys.py` | Hold-to-drive keyboard control and e-stop key, through `drive_controller` |
 | `scripts/odom_check.py` | Live distance and heading change from `/odom_raw`, `/odom` and the IMU, for calibrating against a tape measure |
 | `scripts/depth_scan.py` | Turns the depth camera's picture into `/depth_scan`, a lidar-style scan of obstacles 3 to 25 cm high that the lidar's single slice misses. Started at boot |
@@ -64,6 +64,34 @@ colcon build --symlink-install
 source install/setup.zsh
 ros2 launch ackermann_pi my_bringup.launch.py
 ```
+
+## Steering
+
+Until 2026-12-20 the front wheels never turned. The vendor driver steers PWM servo 3,
+but on this robot the servo is plugged into header S3, which the board calls servo 1, and
+the plug had also been the wrong way round. Every turn came from the vendor's rear-wheel
+speed difference alone, about a fifth of the turn asked for. `drive_controller` now
+sends the steering angle to servo 1 itself (`steer_servo_id`), with the centre pulse
+(`steer_servo_centre`, 1520) and a gain for how far the wheels really turn
+(`steer_gain`, 0.73) measured on the floor. Settings and benchmarks below dated before
+2026-12-20 were taken without steering.
+
+Steering test (`steer_test`): 2 s legs at 0.12 m/s, about 0.22 m each, heading hold off;
+yaw change from the EKF. The bicycle model expects about ±31° for 20° of steering over
+0.22 m.
+
+| Leg | Servo not connected | Servo 1, centre 1500, no gain | Servo 1, centre 1520, gain 0.73 (3 runs) |
+|---|---|---|---|
+| Forward left 20° | +6.4° | +20.5° | +30.4 to +31.0° |
+| Reverse left 20° | −3.8° | −19.3° | −28.8 to −30.0° |
+| Forward right 20° | −5.9° | −26.7° | −30.2 to −31.2° |
+| Reverse right 20° | +0.9° | +23.2° | +28.5 to +29.6° |
+| Forward straight | +3.9° | −0.2° | +0.9 to −2.8° |
+| Reverse straight | −1.8° | −0.5° | −1.7 to +3.5° |
+
+The straight legs vary by a few degrees because the steering has about 2.5° of backlash:
+"straight" ends a little left or right depending on the side the wheels came from. The
+heading hold corrects for that while driving.
 
 ## Benchmarks
 
