@@ -43,6 +43,10 @@ What it does, every 1/rate seconds
        The wheels turn less than the pulse asks (linkage and tyre slip), so
        the angle is divided by steer_gain (measured actual / asked) before it
        becomes a pulse; the robot then turns at the rate it was asked for.
+       At start-up the wheels are centred once, approached from the left
+       (centre + 200, then centre): the steering has about 2.5 deg of
+       backlash, and coming from one side every time makes "straight" the
+       same on every boot.
 
 Units and signs
     linear.x is speed in m/s (negative = reverse). angular.z is the YAW RATE
@@ -142,6 +146,7 @@ class DriveController(Node):
         self.steer_centre = p('steer_servo_centre', 1500).value  # pulse, wheels straight
         self.steer_limit = math.radians(p('steer_limit_deg', 40.0).value)
         self.steer_gain = p('steer_gain', 1.0).value             # actual / asked angle
+        self.centre_on_start = p('steer_centre_on_start', True).value
         self.mode = p('mode', 'heading').value                  # off | heading | yaw_rate
         self.min_pid_speed = p('min_pid_speed', 0.04).value     # m/s
         self.imu_timeout = p('imu_timeout', 0.3).value          # s
@@ -186,6 +191,9 @@ class DriveController(Node):
         self.servo_pub = self.create_publisher(
             SetPWMServoState, 'ros_robot_controller/pwm_servo/set_state', 10)
         self.create_timer(1.0 / self.rate, self.tick)
+        self.centring_step = 0
+        if self.steer_servo_id > 0 and self.centre_on_start:
+            self.centring_timer = self.create_timer(0.5, self.centre_from_left)
         self.get_logger().info(f'drive_controller up: mode={self.mode}, '
                                f'trim={math.degrees(self.steer_trim):.1f} deg, '
                                f'guard={self.stop_distance} m, '
@@ -289,14 +297,30 @@ class DriveController(Node):
         # send on a change, and twice a second anyway, to spare the serial line
         if pulse == self.last_pulse and now - self.last_pulse_time < 0.5:
             return
-        self.last_pulse, self.last_pulse_time = pulse, now
+        self.send_pulse(pulse)
+
+    def send_pulse(self, pulse, duration=0.02):
+        """Send one position to the steering servo."""
         servo = PWMServoState()
         servo.id = [int(self.steer_servo_id)]
-        servo.position = [pulse]
+        servo.position = [int(pulse)]
         msg = SetPWMServoState()
         msg.state = [servo]
-        msg.duration = 0.02
+        msg.duration = float(duration)
         self.servo_pub.publish(msg)
+        self.last_pulse, self.last_pulse_time = int(pulse), time.monotonic()
+
+    def centre_from_left(self):
+        """Start-up: once the board driver listens, go left, then to centre."""
+        if self.servo_pub.get_subscription_count() == 0:
+            return                                  # board driver not up yet
+        if self.centring_step == 0:
+            self.send_pulse(self.steer_centre + 200, 0.3)
+        elif self.centring_step == 2:               # 1 s later
+            self.send_pulse(self.steer_centre, 0.3)
+            self.get_logger().info(f'steering centred from the left at {self.steer_centre}')
+            self.centring_timer.cancel()
+        self.centring_step += 1
 
     def stop(self, state):
         """Zero speed, centred steering, and forget the PID state."""

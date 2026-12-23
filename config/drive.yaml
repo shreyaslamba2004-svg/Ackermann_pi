@@ -18,6 +18,7 @@ drive_controller:
                              # weaker than right ones, i.e. the wheels sat ~2 deg right)
     steer_gain: 0.73         # actual / asked steering angle (2026-12-20 steer test at 20 deg)
     steer_limit_deg: 40.0    # same clip as the vendor
+    steer_centre_on_start: true  # centre the wheels from the left once at start-up (backlash)
     mode: heading            # off | heading | yaw_rate
     min_pid_speed: 0.04      # m/s; below this the PID pauses
     imu_timeout: 0.3         # s; an older IMU reading switches the PID off

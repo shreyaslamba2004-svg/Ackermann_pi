@@ -25,12 +25,18 @@ What it can do
     2026-12-19: a /set_pose to zero holds (the IMU heading does not pull it
     back, robot_localization restarts its relative IMU reference).
     Save map: asks for a name and runs save_map.sh (to ~/maps).
+    Navigation goal (piece 8, needs launch/nav.launch.py running): RIGHT-click
+    and drag on the map. Where you press is the goal; the drag direction is
+    the heading to arrive with (no drag: facing away from the robot). It is
+    sent to Nav2's navigate_to_pose action; Cancel goal stops it. Driving by
+    keyboard also overrides Nav2 (drive_controller prefers manual commands).
     slam_toolbox started from here keeps running when the window closes, so
     the map is not lost; Start here or a reboot stops it.
 
 Inputs   /map, /tf, /tf_static, /scan, /depth_scan, /plan, /drive/status,
          /ros_robot_controller/battery
 Outputs  /estop (std_msgs/Bool), /cmd_vel_manual (geometry_msgs/Twist),
+         navigate_to_pose (nav2_msgs/action/NavigateToPose) goals,
          /set_pose (geometry_msgs/PoseWithCovarianceStamped)
 
 Run (inside the container, on the robot's desktop via VNC):
@@ -48,7 +54,9 @@ import time
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
+from nav2_msgs.action import NavigateToPose
+from rclpy.action import ActionClient
 from nav_msgs.msg import OccupancyGrid, Path
 from PyQt5 import QtCore, QtGui, QtWidgets
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -95,6 +103,49 @@ class RosSide:
         self.estop_pub = n.create_publisher(Bool, '/estop', 1)
         self.cmd_pub = n.create_publisher(Twist, '/cmd_vel_manual', 1)
         self.set_pose_pub = n.create_publisher(PoseWithCovarianceStamped, '/set_pose', 10)
+        self.nav = ActionClient(n, NavigateToPose, 'navigate_to_pose')
+        self.goal = None              # (x, y, yaw) in map, while a goal is active
+        self.goal_handle = None
+        self.nav_text = ''
+        # last, once every field a callback touches exists
+        threading.Thread(target=self.spin, daemon=True).start()
+
+    def send_goal(self, x, y, yaw):
+        """Send a navigation goal (map frame) to Nav2."""
+        if not self.nav.server_is_ready():
+            self.nav_text = 'Nav2 not running (nav.launch.py)'
+            return
+        g = NavigateToPose.Goal()
+        g.pose = PoseStamped()
+        g.pose.header.frame_id = 'map'
+        g.pose.header.stamp = self.node.get_clock().now().to_msg()
+        g.pose.pose.position.x, g.pose.pose.position.y = x, y
+        g.pose.pose.orientation.z, g.pose.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+        self.goal, self.nav_text = (x, y, yaw), 'goal sent'
+
+        def feedback(f):
+            fb = f.feedback
+            self.nav_text = f'{fb.distance_remaining:.2f} m to go, {fb.number_of_recoveries} recoveries'
+
+        def accepted(future):
+            h = future.result()
+            if not h.accepted:
+                self.goal, self.nav_text = None, 'goal REJECTED'
+                return
+            self.goal_handle = h
+            h.get_result_async().add_done_callback(finished)
+
+        def finished(future):
+            code = {4: 'goal REACHED', 5: 'goal cancelled', 6: 'goal FAILED'}
+            self.nav_text = code.get(future.result().status, f'ended ({future.result().status})')
+            self.goal = self.goal_handle = None
+
+        self.nav.send_goal_async(g, feedback_callback=feedback).add_done_callback(accepted)
+
+    def cancel_goal(self):
+        if self.goal_handle is not None:
+            self.goal_handle.cancel_goal_async()
+            self.nav_text = 'cancelling'
 
     def reset_odometry(self):
         """Tell the EKF the robot is at (0, 0) facing 0 in the odom frame, now."""
@@ -105,7 +156,6 @@ class RosSide:
         for i in range(6):                       # very sure of it: tiny variances
             m.pose.covariance[i * 7] = 1e-6
         self.set_pose_pub.publish(m)
-        threading.Thread(target=self.spin, daemon=True).start()
 
     def spin(self):
         """Run ROS callbacks until shutdown (quietly, when the window closes)."""
@@ -153,6 +203,7 @@ class View(QtWidgets.QWidget):
         self.centre = [0.0, 0.0]     # world point at the middle of the widget
         self.follow = True
         self.drag = None
+        self.goal_drag = None        # (press, now) in world metres while right-dragging
         self.trail = []
         self.map_image = None
         self.map_stamp = None
@@ -162,6 +213,10 @@ class View(QtWidgets.QWidget):
         """World (x forward/east, y left/north) to widget pixels (y flipped)."""
         return (self.width() / 2 + (x - self.centre[0]) * self.scale,
                 self.height() / 2 - (y - self.centre[1]) * self.scale)
+
+    def to_world(self, px, py):
+        return (self.centre[0] + (px - self.width() / 2) / self.scale,
+                self.centre[1] - (py - self.height() / 2) / self.scale)
 
     def map_qimage(self, m):
         """OccupancyGrid -> greyscale picture (made once per new map)."""
@@ -227,7 +282,20 @@ class View(QtWidgets.QWidget):
             if ros.depth is not None:
                 dots(scan_points(ros.depth, lidar), '#4fd1ff', 4)
 
-        # robot: 26 x 18 cm box, rear axle at the pose, heading line
+        def arrow(x, y, yaw, colour):
+            px, py = self.to_px(x, y)
+            p.setPen(QtGui.QPen(QtGui.QColor(colour), 3))
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.drawEllipse(QtCore.QPointF(px, py), 7, 7)
+            p.drawLine(QtCore.QPointF(px, py), QtCore.QPointF(px + 30 * math.cos(yaw), py - 30 * math.sin(yaw)))
+
+        if ros.goal is not None:
+            arrow(*ros.goal, '#d36bff')
+        if self.goal_drag is not None:
+            (gx, gy), (hx, hy) = self.goal_drag
+            arrow(gx, gy, math.atan2(hy - gy, hx - gx), '#e8b4ff')
+
+        # robot: 21.5 x 17.5 cm box (measured 2026-12-19), the pose is mid-wheelbase
         p.save()
         p.translate(*self.to_px(robot[0], robot[1]))
         p.rotate(-math.degrees(robot[2]))
@@ -235,8 +303,8 @@ class View(QtWidgets.QWidget):
         estop = ros.status is not None and ros.status.get('estop')
         p.setBrush(QtGui.QColor(239, 91, 91, 130) if estop else QtGui.QColor(245, 185, 66, 90))
         p.setPen(QtGui.QPen(QtGui.QColor('#f5b942'), 2))
-        p.drawRect(QtCore.QRectF(-0.08 * s, -0.09 * s, 0.26 * s, 0.18 * s))
-        p.drawLine(QtCore.QPointF(0, 0), QtCore.QPointF(0.26 * s, 0))
+        p.drawRect(QtCore.QRectF(-0.105 * s, -0.0875 * s, 0.215 * s, 0.175 * s))
+        p.drawLine(QtCore.QPointF(0, 0), QtCore.QPointF(0.2 * s, 0))
         p.restore()
         p.end()
 
@@ -244,16 +312,36 @@ class View(QtWidgets.QWidget):
         self.scale *= 1.15 if e.angleDelta().y() > 0 else 1 / 1.15
 
     def mousePressEvent(self, e):
+        if e.button() == QtCore.Qt.RightButton:
+            w = self.to_world(e.x(), e.y())
+            self.goal_drag = (w, w)
+            return
         self.drag, self.follow = e.pos(), False
 
     def mouseMoveEvent(self, e):
-        if self.drag is not None:
+        if self.goal_drag is not None:
+            self.goal_drag = (self.goal_drag[0], self.to_world(e.x(), e.y()))
+            self.update()
+        elif self.drag is not None:
             d = e.pos() - self.drag
             self.centre[0] -= d.x() / self.scale
             self.centre[1] += d.y() / self.scale
             self.drag = e.pos()
 
     def mouseReleaseEvent(self, e):
+        if e.button() == QtCore.Qt.RightButton and self.goal_drag is not None:
+            (gx, gy), (hx, hy) = self.goal_drag
+            self.goal_drag = None
+            if self.ros.map is None:
+                self.ros.nav_text = 'no map: start nav.launch.py first'
+                return
+            if math.hypot(hx - gx, hy - gy) * self.scale > 8:      # dragged: that heading
+                yaw = math.atan2(hy - gy, hx - gx)
+            else:                                                  # clicked: face away from the robot
+                r = self.ros.pose('map') or (0.0, 0.0, 0.0)
+                yaw = math.atan2(gy - r[1], gx - r[0])
+            self.ros.send_goal(gx, gy, yaw)
+            return
         self.drag = None
 
 
@@ -277,17 +365,20 @@ class Window(QtWidgets.QWidget):
         start_here.clicked.connect(self.start_here)
         save = QtWidgets.QPushButton('Save map…')
         save.clicked.connect(self.save_map)
+        cancel = QtWidgets.QPushButton('Cancel goal')
+        cancel.clicked.connect(ros.cancel_goal)
         self.job_text = ''               # result line of the last start/save
-        for b in (estop, release, follow, start_here, save):
+        for b in (estop, release, follow, start_here, save, cancel):
             b.setFocusPolicy(QtCore.Qt.NoFocus)   # keep keys going to the window
         self.info = QtWidgets.QLabel()
         self.info.setTextFormat(QtCore.Qt.RichText)
         self.info.setAlignment(QtCore.Qt.AlignTop)
         side = QtWidgets.QVBoxLayout()
-        for w in (estop, release, follow, start_here, save, self.info):
+        for w in (estop, release, follow, start_here, save, cancel, self.info):
             side.addWidget(w)
         side.addWidget(QtWidgets.QLabel('Drive: HOLD W A D (forward)\nor X Z C (back); let go = stop.\n'
-                                        'Drag to pan, wheel to zoom.'))
+                                        'Drag to pan, wheel to zoom.\n'
+                                        'Right-drag on the map = navigation goal.'))
         layout = QtWidgets.QHBoxLayout(self)
         layout.addWidget(self.view, 3)
         layout.addLayout(side, 1)
@@ -395,6 +486,7 @@ class Window(QtWidgets.QWidget):
             ('Battery', f'{ros.battery:.2f} V' if ros.battery else '–'),
             ('Map', f'{ros.map.info.width}×{ros.map.info.height} cells' if ros.map else 'none yet'),
             ('Last action', self.job_text or '–'),
+            ('Navigation', ros.nav_text or '–'),
         ]
         self.info.setText('<table cellspacing=4>' + ''.join(
             f'<tr><td style="color:#8b95a3">{k}</td><td>{v}</td></tr>' for k, v in rows) + '</table>')
