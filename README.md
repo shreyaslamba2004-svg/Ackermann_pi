@@ -36,11 +36,11 @@ hold Python and C++ nodes).
 | `launch/nav.launch.py`, `config/nav2.yaml` | Nav2 in a saved map (`map:=...`), started by hand: Smac Hybrid-A* plans routes a car can drive (forward and reverse, 0.30 m radius), Regulated Pure Pursuit follows them at up to 0.15 m/s; its commands go through `drive_controller` |
 | `config/nav_to_pose_ackermann.xml` | Nav2's behaviour tree for one goal, without the spin recovery a car cannot do: clear the costmaps, back up 15 cm, wait |
 | `scripts/save_map.sh` | Saves the current map to `~/maps` (picture for Nav2, pose graph for localisation); maps never go in this repository |
-| `scripts/odom_prep.py` | Gives the EKF's two speed sources honest uncertainties: the commanded speed (`/odom_raw` → `/odom_cmd`) and the lidar speed from rf2o (`/odom_rf2o` → `/odom_lidar`, worked out from rf2o's poses and corrected for its backwards view of the 0–360° scan); `my_bringup.launch.py` starts it with rf2o (`lidar_odom:=false` restores the vendor's EKF inputs) |
+| `scripts/odom_prep.py` | Gives the EKF's two speed sources honest uncertainties: the commanded speed (`/odom_raw` → `/odom_cmd`) and the lidar speed from rf2o (`/odom_rf2o` → `/odom_lidar`, worked out from rf2o's poses and corrected for its backwards view of the 0–360° scan); `my_bringup.launch.py` starts it with rf2o (`lidar_odom:=false` restores the vendor's EKF inputs). While the robot is parked it reports exactly zero speed, so the position does not creep |
 | `scripts/gyro_bias.py` | Learns the gyro's bias whenever the robot is parked (zero command and no rotation seen) and removes it before the IMU filter; wired in by `my_bringup.launch.py` (`imu_bias_fix:=false` restores the vendor IMU chain) |
 | `scripts/run_log.py` | Records each drive run to CSV and prints a summary (distance, heading change, PID error), for comparing settings |
 | `scripts/scan_fix.py` | Re-bins each lidar scan into 450 fixed slots, because slam_toolbox rejects scans whose reading count changes (the LD19 sends 446 to 450) |
-| `robot/start_node.sh` | Boot script: starts my start-up from this package if it is built, otherwise the vendor's |
+| `robot/start_node.sh` | Boot script: waits for the Pi's clock to synchronise (up to 90 s), then starts my start-up from this package if it is built, otherwise the vendor's |
 | `tools/copy_to_robot.ps1` | Copies files from the laptop into the robot's clone for quick tests |
 
 ### What works
@@ -57,7 +57,8 @@ hold Python and C++ nodes).
 | Localisation in a saved map: back on the start marks within 4 cm and 1° | 2026-12-19 |
 | Lidar odometry (rf2o) fused into the EKF: 2 m runs within 1%, and no false motion with the wheels in the air | 2026-12-19 |
 | Front-wheel steering (see Steering below) | 2026-12-20 |
-| Nav2 goals in a saved map, picked on the desktop GUI: first 3 of 3 short goals reached | 2026-12-23 |
+| Nav2 goals in a saved map, picked on the desktop GUI: first 9 of 9 completed goals reached, up to 2 m and through a room opening | 2026-12-24 |
+| Position stays put while parked, and survives the clock correction at boot | 2026-12-24 |
 
 ### Build and run on the robot
 
@@ -171,10 +172,25 @@ obstacles added. Position from the localisation, not a tape:
 | 0.86 m back to the start | reached | 17 s | forward and reverse |
 | 1.07 m ahead | reached | 7 s | forward only; stopped about 13 cm before the goal |
 
-No recoveries. The robot stops as soon as it is within the 15 cm goal tolerance, so it
-ends short of the goal by about that much. Not yet tested: longer routes, obstacles that
-are not on the map, and enough goals for a success rate. Goals sent before the steering
+Six more on 2026-12-24, from the corridor into a room and back, all reached, no recoveries:
+
+| Straight-line distance | Time | Notes |
+|---|---|---|
+| 2.03 m | 21 s | left turn through the opening into the room |
+| 0.37, 0.20 and 0.28 m | 3, <1 and 2 s | short moves beside a wall |
+| 0.64 m | 20 s | nearly a half turn in a tight spot, many small forward and reverse moves |
+| 1.87 m | 20 s | back out to the start; odometry 1.71 m against 1.75 m by localisation |
+
+One further goal, too close to a wall to plan, was replaced before it ended.
+
+The robot stops as soon as it is within the 15 cm goal tolerance, so it
+ends short of the goal by about that much. Not yet tested: obstacles that
+are not on the map, longer routes, and enough goals for a success rate. Goals sent before the steering
 fix mostly failed.
+
+Position creep while parked, `/odom` over 40 s: 17 mm before, 0.0 mm with `odom_prep`
+holding zero (2026-12-23). Replaying the recording with added motion, 0.6 m driven at
+0.06 m/s read 0.605 m; a hand push slower than 0.03 m/s goes unseen.
 
 Heading drift while parked (gyro bias), 60 s windows, 2026-12-15 and 2026-12-19:
 

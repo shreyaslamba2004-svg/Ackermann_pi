@@ -34,16 +34,53 @@ Measured parked 2026-12-19: rf2o's vx noise sd 7 mm/s; its turn rate jumped
 by up to 0.03 rad/s, so the EKF takes turn rate from the IMU and only speed
 from the lidar (see my_bringup.launch.py).
 
+Parked: matching noisy scans never gives exactly zero, so the position crept
+about 26 cm in 5 min with the robot standing still (2026-12-23). While the
+commanded speed has been zero for still_hold seconds AND the lidar speed
+averaged over still_window scans is below still_speed, /odom_lidar says exactly
+zero. Parked for 40 s, that average reached at most 1.2 cm/s, and the slowest
+driving is 6 cm/s, so 3 cm/s separates them. Pushed faster than that, the robot
+still sees the motion; a slower push is missed (localisation corrects it).
+still_speed 0 turns this off.
+
 Parameters (standard deviations, m/s and rad/s): cmd_vx_sd, cmd_vy_sd,
-cmd_wz_sd, lidar_vx_sd, lidar_vy_sd; lidar_backwards (bool, default true).
+cmd_wz_sd, lidar_vx_sd, lidar_vy_sd; lidar_backwards (bool, default true);
+still_speed (m/s), still_hold (s), still_window (scans).
 """
 import math
+import time
+from collections import deque
 
 import rclpy
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 
 UNUSED = 1e6          # variance for values the EKF is not told to use
+
+
+class Parked:
+    """Decides whether the robot is standing still (see Parked above)."""
+
+    def __init__(self, speed, hold, window):
+        self.speed, self.hold = speed, hold
+        self.recent = deque(maxlen=window)      # last lidar speeds (vx, vy)
+        self.zero_since = None                  # when the command became zero; None = moving
+
+    def command(self, now, moving):
+        if moving:
+            self.zero_since = None
+        elif self.zero_since is None:
+            self.zero_since = now
+
+    def still(self, now, vx, vy):
+        self.recent.append((vx, vy))
+        if self.zero_since is None or now - self.zero_since < self.hold:
+            return False
+        if len(self.recent) < self.recent.maxlen:
+            return False
+        n = len(self.recent)
+        return math.hypot(sum(v[0] for v in self.recent) / n,
+                          sum(v[1] for v in self.recent) / n) < self.speed
 
 
 class OdomPrep(Node):
@@ -53,6 +90,9 @@ class OdomPrep(Node):
             ('cmd_vx_sd', 0.2), ('cmd_vy_sd', 0.01), ('cmd_wz_sd', 0.1),
             ('lidar_vx_sd', 0.01), ('lidar_vy_sd', 0.01))}
         self.flip = -1.0 if self.declare_parameter('lidar_backwards', True).value else 1.0
+        self.parked = Parked(self.declare_parameter('still_speed', 0.03).value,
+                             self.declare_parameter('still_hold', 0.5).value,
+                             self.declare_parameter('still_window', 10).value)
         # diagonal of a 6x6 covariance: x, y, z, roll, pitch, yaw
         self.cmd_var = [sd['cmd_vx_sd'] ** 2, sd['cmd_vy_sd'] ** 2, UNUSED, UNUSED, UNUSED,
                         sd['cmd_wz_sd'] ** 2]
@@ -60,10 +100,16 @@ class OdomPrep(Node):
                           UNUSED]
         self.cmd_pub = self.create_publisher(Odometry, 'odom_cmd', 10)
         self.lidar_pub = self.create_publisher(Odometry, 'odom_lidar', 10)
-        self.create_subscription(Odometry, 'odom_raw',
-                                 lambda m: self.relay(m, self.cmd_var, self.cmd_pub), 10)
+        self.create_subscription(Odometry, 'odom_raw', self.command, 10)
         self.create_subscription(Odometry, 'odom_rf2o', self.lidar, 10)
         self.last = None                  # (time, x, y, yaw) of the last rf2o pose
+
+    def command(self, msg):
+        """Note whether the robot is being driven, then relay."""
+        t = msg.twist.twist
+        self.parked.command(time.monotonic(),
+                            abs(t.linear.x) + abs(t.linear.y) + abs(t.angular.z) > 1e-6)
+        self.relay(msg, self.cmd_var, self.cmd_pub)
 
     def lidar(self, msg):
         """Replace rf2o's twist with one worked out from its poses, then relay."""
@@ -80,6 +126,8 @@ class OdomPrep(Node):
         tw.linear.x = self.flip * (dx * math.cos(mid) + dy * math.sin(mid)) / dt    # forward
         tw.linear.y = self.flip * (-dx * math.sin(mid) + dy * math.cos(mid)) / dt   # to the left
         tw.angular.z = math.atan2(math.sin(yaw - last[3]), math.cos(yaw - last[3])) / dt
+        if self.parked.still(time.monotonic(), tw.linear.x, tw.linear.y):
+            tw.linear.x = tw.linear.y = 0.0
         self.relay(msg, self.lidar_var, self.lidar_pub)
 
     @staticmethod

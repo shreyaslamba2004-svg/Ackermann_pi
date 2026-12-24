@@ -18,6 +18,19 @@
 CLONE_IN_CONTAINER=/home/ubuntu/shared/Ackermann_pi
 MY_SETUP="source ~/.zshrc; source $CLONE_IN_CONTAINER/install/setup.zsh"
 
+# Wait until the Pi's clock is right. It has no battery, so after a long time off
+# it starts at an old time and jumps forward once it reaches a time server. When
+# that happened with the EKF running (2026-12-23, 2.9 days), the EKF multiplied a
+# leftover 1.5 cm/s by the gap and put the robot 3.6 km away. The sync came 65 s
+# after boot; with no internet, give up after CLOCK_WAIT seconds and start anyway.
+CLOCK_WAIT=90
+waited=0
+while [ "$(timedatectl show -p NTPSynchronized --value)" != "yes" ] && [ "$waited" -lt "$CLOCK_WAIT" ]; do
+    sleep 1
+    waited=$((waited + 1))
+done
+echo "start_node: waited ${waited} s for the clock, synchronised: $(timedatectl show -p NTPSynchronized --value)"
+
 xhost +
 docker exec -u ubuntu -w /home/ubuntu MentorPi /bin/zsh -c "~/.stop_ros.sh"
 
