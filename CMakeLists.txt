@@ -37,6 +37,7 @@ install(PROGRAMS
   scripts/robot_gui.py
   scripts/gyro_bias.py
   scripts/odom_prep.py
+  scripts/nav_start.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

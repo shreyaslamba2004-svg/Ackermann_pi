@@ -4,8 +4,9 @@ Runs beside the start-up (my_bringup.launch.py), which already provides the
 chassis, sensors, EKF, lidar odometry and drive_controller. This adds:
     slam_toolbox in localisation mode, with the saved map   -> /map, map -> odom
     Nav2: planner_server (Smac Hybrid-A*), controller_server (Regulated Pure
-          Pursuit), behavior_server (back up, wait), bt_navigator, and a
-          lifecycle manager that starts them in order
+          Pursuit), behavior_server (back up, wait), bt_navigator
+    nav_start: runs Nav2's lifecycle manager, which starts them in order, and
+          tries again if that gets stuck ("Nav2 is ready" in the log = done)
 Settings: config/nav2.yaml and the behaviour tree config/nav_to_pose_ackermann.xml.
 
 Nav2's speed commands go to /cmd_vel_nav, so they pass through drive_controller
@@ -58,9 +59,8 @@ def generate_launch_description():
              # here are single poses, so this tree serves both.
              parameters=[params, {'default_nav_to_pose_bt_xml': tree,
                                   'default_nav_through_poses_bt_xml': tree}]),
-        Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
-             name='lifecycle_manager_navigation', output='screen',
-             parameters=[{'autostart': True, 'node_names': SERVERS, 'bond_timeout': 10.0}]),
+        Node(package='ackermann_pi', executable='nav_start.py', name='nav_start',
+             output='screen', parameters=[{'node_names': SERVERS, 'bond_timeout': 10.0}]),
     ]
     return LaunchDescription([
         DeclareLaunchArgument('map', default_value='/home/ubuntu/maps/lap2',
