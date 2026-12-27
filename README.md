@@ -35,6 +35,7 @@ hold Python and C++ nodes).
 | `launch/slam.launch.py`, `config/slam.yaml` | slam_toolbox beside the running start-up: `mode:=mapping` builds a map, `mode:=localization map:=...` finds the robot in a saved one |
 | `launch/nav.launch.py`, `config/nav2.yaml` | Nav2 in a saved map (`map:=...`), started by hand: Smac Hybrid-A* plans routes a car can drive (forward and reverse, 0.30 m radius), Regulated Pure Pursuit follows them at up to 0.15 m/s; its commands go through `drive_controller` |
 | `scripts/nav_start.py` | Runs Nav2's lifecycle manager for `nav.launch.py` and starts it again if it gets stuck: a lost reply once left Nav2 half started for good. Tested by freezing the manager part-way: ready on the second attempt, about 75 s in all instead of 26 s |
+| `scripts/voice_command.py` | Spoken drive commands, recognised on the robot without internet (see Voice below) |
 | `config/nav_to_pose_ackermann.xml` | Nav2's behaviour tree for one goal, without the spin recovery a car cannot do: clear the costmaps, back up 15 cm, wait |
 | `scripts/save_map.sh` | Saves the current map to `~/maps` (picture for Nav2, pose graph for localisation); maps never go in this repository |
 | `scripts/odom_prep.py` | Gives the EKF's two speed sources honest uncertainties: the commanded speed (`/odom_raw` → `/odom_cmd`) and the lidar speed from rf2o (`/odom_rf2o` → `/odom_lidar`, worked out from rf2o's poses and corrected for its backwards view of the 0–360° scan); `my_bringup.launch.py` starts it with rf2o (`lidar_odom:=false` restores the vendor's EKF inputs). While the robot is parked it reports exactly zero speed, so the position does not creep |
@@ -60,6 +61,7 @@ hold Python and C++ nodes).
 | Front-wheel steering (see Steering below) | 2026-12-20 |
 | Nav2 goals in a saved map, picked on the desktop GUI: first 9 of 9 completed goals reached, up to 2 m and through a room opening | 2026-12-24 |
 | Position stays put while parked, and survives the clock correction at boot | 2026-12-24 |
+| Spoken commands, offline: "robot, drive one meter forward" | 2026-12-27 |
 
 ### Build and run on the robot
 
@@ -98,6 +100,29 @@ yaw change from the EKF. The bicycle model expects about ±31° for 20° of stee
 The straight legs vary by a few degrees because the steering has about 2.5° of backlash:
 "straight" ends a little left or right depending on the side the wheels came from. The
 heading hold corrects for that while driving.
+
+## Voice
+
+`ros2 run ackermann_pi voice_command.py` listens to the robot's USB microphone. Say
+"robot, drive one meter forward" (or go / move, back / backward, half to two metres) or
+"stop". Add `--ros-args -p text:=true` to type the commands instead.
+
+Vosk turns sound into words on the Pi, choosing only from the command phrases; a fixed
+pattern then accepts a complete command or nothing, and `/odom` decides when the distance
+is covered. There is no LLM. Drives go through `drive_controller`, so the e-stop, watchdog
+and collision guard apply. The voice "stop" is a convenience, not a safety stop.
+
+Setup, in the container: `pip3 install --user vosk`, and unpack
+[vosk-model-small-en-us-0.15](https://alphacephei.com/vosk/models) in `~/vosk`.
+
+| Test | Result |
+|---|---|
+| Computer-spoken sentences (2 voices, 16 sentences, half of which must not drive) | 32 of 32 right; 31 of 32 with added hiss |
+| Processor time, with nothing else recognising | 0.05 s per second of sound |
+| First spoken drives, 1 m forward and 1 m back (2026-12-27) | both ended at 0.99 m by odometry, about 8 s each |
+
+Not yet tested: "stop" over the noise of the motors, and measured recognition rates for a
+real speaker.
 
 ## Benchmarks
 

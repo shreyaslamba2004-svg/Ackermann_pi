@@ -38,6 +38,7 @@ install(PROGRAMS
   scripts/gyro_bias.py
   scripts/odom_prep.py
   scripts/nav_start.py
+  scripts/voice_command.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
