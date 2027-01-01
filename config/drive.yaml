@@ -25,6 +25,7 @@ drive_controller:
     stop_distance: 0.20      # m from the lidar; 0.0 turns the collision guard off
     guard_cone_deg: 25.0     # half-width of the front/rear cone the guard watches
     scan_timeout: 0.5        # s without a scan -> stop (only while the guard is on)
+    low_stop_distance: 0.08  # m from the bumper to something low the camera saw; 0.0 = off
     gyro_filter_alpha: 0.3   # low-pass on gyro z; 1.0 = no filtering
 
     # Heading hold (mode: heading). Error in rad, output in rad/s of turn rate.

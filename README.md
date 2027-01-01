@@ -25,10 +25,10 @@ hold Python and C++ nodes).
 |---|---|
 | `launch/my_bringup.launch.py` | My start-up: chassis driver (the vendor's nodes, with `gyro_bias` in the IMU chain), lidar, depth camera, `scan_fix`, `drive_controller`, `depth_scan` and a ready beep, without the vendor's gamepad and phone-app nodes |
 | `launch/viewer.launch.py` | Bridges for a browser viewer, started by hand when needed |
-| `scripts/drive_controller.py`, `config/drive.yaml` | The one gate every drive command passes through: e-stop, command watchdog, lidar collision stop, speed limits, PID heading hold or yaw-rate control, steering trim, and the steering servo itself (see Steering below). Started at boot |
+| `scripts/drive_controller.py`, `config/drive.yaml` | The one gate every drive command passes through: e-stop, command watchdog, lidar collision stop, a stop for low things the camera saw, speed limits, PID heading hold or yaw-rate control, steering trim, and the steering servo itself (see Steering below). Started at boot |
 | `scripts/teleop_keys.py` | Hold-to-drive keyboard control and e-stop key, through `drive_controller` |
 | `scripts/odom_check.py` | Live distance and heading change from `/odom_raw`, `/odom` and the IMU, for calibrating against a tape measure |
-| `scripts/depth_scan.py` | Turns the depth camera's picture into `/depth_scan`, a lidar-style scan of obstacles 3 to 25 cm high that the lidar's single slice misses. Started at boot |
+| `scripts/depth_scan.py` | Turns the depth camera's picture into `/depth_scan`, a lidar-style scan of obstacles 3 to 25 cm high that the lidar's single slice misses, and remembers low objects in `/low_obstacles` (see Low obstacles). Started at boot |
 | `scripts/scan_check.py` | Rate, distance and noise of any scan in one direction, for checking against a tape measure |
 | `gui/robot_gui.html` | One browser GUI on the laptop: top-down view with map, lidar, depth, planned path and trail layers, robot pose, camera, battery, controller state, an E-STOP button and keyboard driving. Needs `viewer.launch.py` on the robot |
 | `scripts/robot_gui.py` | The same GUI as a desktop window, run inside the container (no browser or bridges); hold-to-drive with real key-up events, E-STOP on Esc, "Start here (new map)" (odometry to zero at the current spot and a fresh map) and "Save map"; right-click on the map sends a navigation goal (drag to set the heading) |
@@ -36,7 +36,7 @@ hold Python and C++ nodes).
 | `launch/nav.launch.py`, `config/nav2.yaml` | Nav2 in a saved map (`map:=...`), started by hand: Smac Hybrid-A* plans routes a car can drive (forward and reverse, 0.30 m radius), Regulated Pure Pursuit follows them at up to 0.15 m/s; its commands go through `drive_controller` |
 | `scripts/nav_start.py` | Runs Nav2's lifecycle manager for `nav.launch.py` and starts it again if it gets stuck: a lost reply once left Nav2 half started for good. Tested by freezing the manager part-way: ready on the second attempt, about 75 s in all instead of 26 s |
 | `scripts/voice_command.py` | Spoken drive commands, recognised on the robot without internet (see Voice below) |
-| `config/nav_to_pose_ackermann.xml` | Nav2's behaviour tree for one goal, without the spin recovery a car cannot do: clear the costmaps, back up 15 cm, wait |
+| `config/nav_to_pose_ackermann.xml` | Nav2's behaviour tree for one goal, without the spin recovery a car cannot do: clear the costmaps (then wait 1 s for the low obstacles to come back), back up 15 cm, wait |
 | `scripts/save_map.sh` | Saves the current map to `~/maps` (picture for Nav2, pose graph for localisation); maps never go in this repository |
 | `scripts/odom_prep.py` | Gives the EKF's two speed sources honest uncertainties: the commanded speed (`/odom_raw` → `/odom_cmd`) and the lidar speed from rf2o (`/odom_rf2o` → `/odom_lidar`, worked out from rf2o's poses and corrected for its backwards view of the 0–360° scan); `my_bringup.launch.py` starts it with rf2o (`lidar_odom:=false` restores the vendor's EKF inputs). While the robot is parked it reports exactly zero speed, so the position does not creep |
 | `scripts/gyro_bias.py` | Learns the gyro's bias whenever the robot is parked (zero command and no rotation seen) and removes it before the IMU filter; wired in by `my_bringup.launch.py` (`imu_bias_fix:=false` restores the vendor IMU chain) |
@@ -62,6 +62,7 @@ hold Python and C++ nodes).
 | Nav2 goals in a saved map, picked on the desktop GUI: first 9 of 9 completed goals reached, up to 2 m and through a room opening | 2026-12-24 |
 | Position stays put while parked, and survives the clock correction at boot | 2026-12-24 |
 | Spoken commands, offline: "robot, drive one meter forward" | 2026-12-27 |
+| Driving round a box 10 cm high and about 50 cm long that the lidar cannot see: 1.9 m goal reached in 15 s, at least 6 cm from it by the robot's own map | 2027-01-01 |
 
 ### Build and run on the robot
 
@@ -100,6 +101,26 @@ yaw change from the EKF. The bicycle model expects about ±31° for 20° of stee
 The straight legs vary by a few degrees because the steering has about 2.5° of backlash:
 "straight" ends a little left or right depending on the side the wheels came from. The
 heading hold corrects for that while driving.
+
+## Low obstacles
+
+The lidar sees one slice 16 cm above the floor, so a shoe or a low box does not exist for
+it. The depth camera sees them, but only ahead and not closer than about 0.3 m, so
+`depth_scan` remembers them while the robot drives past:
+
+- **Seen:** every spot where the camera saw something, sides and top included, forgotten
+  when the camera looks again and sees past it, 1.5 m away, or after 60 s.
+- **Assumed:** the camera cannot see how long an object is from its front, so 30 cm behind
+  the front of a low object counts as blocked until the camera has seen that spot.
+
+Nav2 plans round both. The emergency stop in `drive_controller` (8 cm from the bumper,
+`low_stop_distance`) uses only what was really seen. The memory is sent again about 3 times
+a second, so it also survives Nav2 clearing its costmaps. The planner keeps 3 cm around the
+robot (`footprint_padding`).
+
+Limits: nothing watches the sides for low things that appear there; things under 3 cm
+(cables) are ignored; the camera's tilt (`cam_pitch_deg`, 7.5° down) must be measured again
+if the camera is knocked.
 
 ## Voice
 

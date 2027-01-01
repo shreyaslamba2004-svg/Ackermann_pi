@@ -17,7 +17,11 @@ What it does, every 1/rate seconds
          is none (a crashed or disconnected sender cannot leave it driving),
        - collision guard: the lidar sees something closer than stop_distance
          in the direction of travel (front cone forward, rear cone reversing),
-         or no scan has arrived for scan_timeout.
+         or no scan has arrived for scan_timeout,
+       - low-obstacle guard: something the depth camera saw (a shoe, a low box;
+         the lidar looks over it) lies in the strip the robot is about to
+         drive over. The camera is blind closer than about 0.3 m, so this
+         uses depth_scan's memory of what it saw, /low_obstacles.
     3. Limit speed and turn rate to max_speed and max_yaw_rate.
     4. Heading correction, chosen by the `mode` parameter:
        - 'off'      : pass the turn rate through.
@@ -56,7 +60,8 @@ Units and signs
     So the PID outputs need no sign change when reversing.
 
 Inputs   /cmd_vel_manual, /cmd_vel_nav (Twist), /estop (std_msgs/Bool),
-         /imu (sensor_msgs/Imu), /scan (sensor_msgs/LaserScan, 0 rad = front)
+         /imu (sensor_msgs/Imu), /scan (sensor_msgs/LaserScan, 0 rad = front),
+         /low_obstacles (PointCloud2 in odom, from depth_scan), /odom (nav_msgs/Odometry)
 Outputs  /controller/cmd_vel (Twist), /drive/status (String, JSON),
          /ros_robot_controller/pwm_servo/set_state (steering, step 7)
 
@@ -66,16 +71,21 @@ Known limits
       saturates (the output limit keeps the integral from winding up).
     - The collision guard is a last resort, not obstacle avoidance: it only
       stops, it never steers.
+    - The low-obstacle guard knows only what the camera has seen: nothing low
+      behind the robot unless it drove past it. Unlike the lidar, a camera
+      that goes silent does not stop the robot.
 """
 import json
 import math
 import time
 
+import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Imu, LaserScan
+from sensor_msgs.msg import Imu, LaserScan, PointCloud2
 from std_msgs.msg import Bool, String
 from ros_robot_controller_msgs.msg import PWMServoState, SetPWMServoState
 
@@ -154,6 +164,9 @@ class DriveController(Node):
         self.guard_cone = math.radians(p('guard_cone_deg', 25.0).value)
         self.scan_timeout = p('scan_timeout', 0.5).value        # s
         self.gyro_alpha = p('gyro_filter_alpha', 0.3).value     # 0..1, 1 = no filtering
+        self.low_stop = p('low_stop_distance', 0.08).value      # m from the bumper, 0 = guard off
+        self.low = np.empty((0, 2))  # low things the camera saw, x, y in odom
+        self.pose = None             # (x, y, yaw) in odom
         self.heading_pid = Pid(p('heading_kp', 2.0).value, p('heading_ki', 0.8).value,
                                p('heading_kd', 0.15).value, p('heading_i_limit', 0.3).value,
                                p('heading_out_limit', 0.8).value)
@@ -186,6 +199,8 @@ class DriveController(Node):
         self.create_subscription(Bool, 'estop', self.on_estop, 10)
         self.create_subscription(Imu, 'imu', self.on_imu, qos_profile_sensor_data)
         self.create_subscription(LaserScan, 'scan', self.on_scan, qos_profile_sensor_data)
+        self.create_subscription(Odometry, 'odom', self.on_odom, 10)
+        self.create_subscription(PointCloud2, 'low_obstacles', self.on_low, 10)
         self.cmd_pub = self.create_publisher(Twist, 'controller/cmd_vel', 10)
         self.status_pub = self.create_publisher(String, 'drive/status', 10)
         self.servo_pub = self.create_publisher(
@@ -246,7 +261,34 @@ class DriveController(Node):
         self.scan = msg
         self.scan_time = time.monotonic()
 
+    def on_odom(self, msg):
+        """Keep the pose; a jump (odometry reset) makes remembered places wrong."""
+        p = msg.pose.pose.position
+        if self.pose is not None and math.dist((p.x, p.y), self.pose[:2]) > 0.3:
+            self.low = np.empty((0, 2))
+        self.pose = (p.x, p.y, yaw_from_quaternion(msg.pose.pose.orientation))
+
+    def on_low(self, msg):
+        """Keep the spots seen in 3 or more pictures (kind 2), not the assumed ones."""
+        pts = np.frombuffer(bytes(msg.data), dtype=np.float32).reshape(-1, 4)
+        self.low = pts[pts[:, 3] > 1.5, :2].astype(float)
+
     # ---- helpers ----
+    def low_gap(self, forward, reach, half_width=0.1075, front=0.11, back=0.105):
+        """Bumper to the nearest low thing in the strip ahead (or behind), or None.
+
+        The strip is the robot's outline as in config/nav2.yaml, 2 cm wider each side.
+        """
+        if self.pose is None or len(self.low) == 0:
+            return None
+        c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
+        d = self.low - np.array(self.pose[:2])
+        ahead, left = c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]
+        gap = ahead - front if forward else -ahead - back
+        # -0.05: a point just under the bumper still counts
+        hit = gap[(np.abs(left) <= half_width) & (gap > -0.05) & (gap < reach)]
+        return float(hit.min()) if hit.size else None
+
     def nearest_in_cone(self, centre):
         """Nearest lidar range within guard_cone of the angle `centre` (rad)."""
         s = self.scan
@@ -373,6 +415,12 @@ class DriveController(Node):
             ahead = self.nearest_in_cone(0.0 if v > 0 else math.pi)
             if ahead < self.stop_distance:
                 return self.stop(f'blocked {ahead:.2f} m')
+
+        if self.low_stop > 0.0:
+            # reach grows with speed (0.4 s) to cover the time it takes to stop
+            gap = self.low_gap(v > 0, self.low_stop + 0.4 * abs(v))
+            if gap is not None:
+                return self.stop(f'blocked low {max(gap, 0.0):.2f} m')
 
         # 3/4. heading correction
         imu_ok = self.yaw is not None and now - self.imu_time < self.imu_timeout
